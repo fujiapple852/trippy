@@ -278,6 +278,12 @@ impl Ipv4 {
                         None,
                     )));
                 }
+                SocketError::AddressInUse => {
+                    return Err(Error::AddressInUse(SocketAddr::new(
+                        IpAddr::V4(self.src_addr),
+                        src_port.0,
+                    )));
+                }
                 SocketError::Other(_) => {}
             },
         }
@@ -1870,6 +1876,31 @@ mod tests {
         assert_eq!(None, tos);
         assert_eq!(IcmpPacketCode(1), icmp_code);
         assert_eq!(None, extensions);
+        Ok(())
+    }
+
+    #[test]
+    fn test_recv_tcp_socket_tcp_addr_in_use() -> anyhow::Result<()> {
+        let src_addr = Ipv4Addr::from_str("192.168.1.2")?;
+        let dest_addr = Ipv4Addr::from_str("1.2.3.4")?;
+
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_take_error()
+            .times(1)
+            .returning(|| Ok(Some(SocketError::AddressInUse)));
+
+        let ipv4 = Ipv4 {
+            src_addr,
+            dest_addr,
+            ..Default::default()
+        };
+        let err = ipv4
+            .recv_tcp_socket(&mut mocket, Port(33434), Port(80))
+            .unwrap_err();
+
+        let expected_addr = SocketAddr::new(IpAddr::V4(src_addr), 33434);
+        assert!(matches!(err, Error::AddressInUse(addr) if addr == expected_addr));
         Ok(())
     }
 

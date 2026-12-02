@@ -21,8 +21,8 @@ use windows_sys::Win32::Networking::WinSock::{
     SO_PORT_SCALABILITY, SO_REUSE_UNICASTPORT, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
     SOCKADDR_STORAGE, SOCKET_ERROR, SOL_SOCKET, TCP_FAIL_CONNECT_ON_ICMP_ERROR,
     TCP_ICMP_ERROR_INFO, WSA_INVALID_EVENT, WSA_IO_INCOMPLETE, WSA_IO_PENDING, WSABUF, WSADATA,
-    WSAEADDRNOTAVAIL, WSAECONNREFUSED, WSAEHOSTUNREACH, WSAEINPROGRESS, WSAENETUNREACH, WSAENOBUFS,
-    WSAEVENT,
+    WSAEADDRINUSE, WSAEADDRNOTAVAIL, WSAECONNREFUSED, WSAEHOSTUNREACH, WSAEINPROGRESS,
+    WSAENETUNREACH, WSAENOBUFS, WSAEVENT,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
@@ -563,6 +563,7 @@ impl Socket for SocketImpl {
             Ok(0) => Ok(None),
             Ok(errno) if errno == WSAEHOSTUNREACH => Ok(Some(SocketError::HostUnreachable)),
             Ok(errno) if errno == WSAECONNREFUSED => Ok(Some(SocketError::ConnectionRefused)),
+            Ok(errno) if errno == WSAEADDRINUSE => Ok(Some(SocketError::AddressInUse)),
             Ok(errno) => Ok(Some(SocketError::Other(StdIoError::from_raw_os_error(
                 errno,
             )))),
@@ -910,5 +911,120 @@ mod adapter {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    #[test]
+    fn test_take_error_addr_in_use_ipv4() -> anyhow::Result<()> {
+        startup()?;
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let server_addr = server.local_addr()?;
+
+        let mut sock1 = SocketImpl::new_stream_socket_ipv4()?;
+        sock1.bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?;
+        let client_addr = sock1.inner.local_addr()?.as_socket().unwrap();
+        sock1.connect(server_addr)?;
+        let (accepted, _) = server.accept()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !sock1.is_writable()? {
+            anyhow::ensure!(Instant::now() < deadline, "timed out waiting for sock1");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sock1.shutdown()?;
+        drop(sock1);
+        drop(accepted);
+
+        let mut sock2 = SocketImpl::new_stream_socket_ipv4()?;
+        let bind_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match sock2.bind(client_addr) {
+                Ok(()) => break,
+                Err(err)
+                    if err.kind() == ErrorKind::Std(StdErrorKind::AddrInUse)
+                        && Instant::now() < bind_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        match sock2.connect(server_addr) {
+            Ok(()) => {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !sock2.is_writable()? {
+                    anyhow::ensure!(Instant::now() < deadline, "timed out waiting for socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let err = sock2.take_error()?;
+                assert!(
+                    matches!(err, Some(SocketError::AddressInUse)),
+                    "expected Some(SocketError::AddressInUse), got {err:?}"
+                );
+            }
+            Err(err) => {
+                assert_eq!(err.kind(), ErrorKind::Std(StdErrorKind::AddrInUse));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_take_error_addr_in_use_ipv6() -> anyhow::Result<()> {
+        startup()?;
+        let server = TcpListener::bind("[::1]:0")?;
+        let server_addr = server.local_addr()?;
+
+        let mut sock1 = SocketImpl::new_stream_socket_ipv6()?;
+        sock1.bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0))?;
+        let client_addr = sock1.inner.local_addr()?.as_socket().unwrap();
+        sock1.connect(server_addr)?;
+        let (accepted, _) = server.accept()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !sock1.is_writable()? {
+            anyhow::ensure!(Instant::now() < deadline, "timed out waiting for sock1");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sock1.shutdown()?;
+        drop(sock1);
+        drop(accepted);
+
+        let mut sock2 = SocketImpl::new_stream_socket_ipv6()?;
+        let bind_deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match sock2.bind(client_addr) {
+                Ok(()) => break,
+                Err(err)
+                    if err.kind() == ErrorKind::Std(StdErrorKind::AddrInUse)
+                        && Instant::now() < bind_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        match sock2.connect(server_addr) {
+            Ok(()) => {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !sock2.is_writable()? {
+                    anyhow::ensure!(Instant::now() < deadline, "timed out waiting for socket");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let err = sock2.take_error()?;
+                assert!(
+                    matches!(err, Some(SocketError::AddressInUse)),
+                    "expected Some(SocketError::AddressInUse), got {err:?}"
+                );
+            }
+            Err(err) => {
+                assert_eq!(err.kind(), ErrorKind::Std(StdErrorKind::AddrInUse));
+            }
+        }
+        Ok(())
     }
 }
