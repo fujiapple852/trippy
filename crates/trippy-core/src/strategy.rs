@@ -10,7 +10,7 @@ use crate::types::{Checksum, Sequence, TimeToLive, TraceId};
 use crate::{
     Extensions, IcmpPacketType, MultipathStrategy, PortDirection, Probe, Protocol, TypeOfService,
 };
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime};
 use tracing::instrument;
 
@@ -119,24 +119,66 @@ impl<F: Fn(&Round<'_>) -> Action> Strategy<F> {
                     Self::do_send(network, st, probe)?;
                 }
                 Protocol::Tcp => {
-                    let mut probe = if st.round_has_capacity() {
+                    let probe = if st.round_has_capacity() {
                         st.next_probe(sent)
                     } else {
                         return Err(Error::InsufficientCapacity);
                     };
-                    while let Err(err) = Self::do_send(network, st, probe) {
-                        match err {
-                            Error::AddressInUse(_) => {
-                                if st.round_has_capacity() {
-                                    probe = st.reissue_probe(SystemTime::now());
-                                } else {
-                                    return Err(Error::InsufficientCapacity);
-                                }
-                            }
-                            other => return Err(other),
-                        }
+                    Self::send_tcp_probe(network, st, probe)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Send a TCP probe and reissue it if the address is already in use.
+    fn send_tcp_probe<N: Network>(
+        network: &mut N,
+        st: &mut TracerState,
+        mut probe: Probe,
+    ) -> Result<()> {
+        while let Err(err) = Self::do_send(network, st, probe) {
+            match err {
+                Error::AddressInUse(_) => {
+                    if st.round_has_capacity() {
+                        probe = st.reissue_probe(SystemTime::now());
+                    } else {
+                        return Err(Error::InsufficientCapacity);
                     }
                 }
+                other => return Err(other),
+            }
+        }
+        Ok(())
+    }
+
+    /// Reissue a previously sent TCP probe that failed asynchronously with `AddressInUse`.
+    fn reissue_tcp_probe<N: Network>(
+        &self,
+        network: &mut N,
+        st: &mut TracerState,
+        addr: SocketAddr,
+    ) -> Result<()> {
+        let sequence = match self.config.port_direction {
+            PortDirection::FixedDest(_) => Some(Sequence(addr.port())),
+            PortDirection::FixedSrc(src_port) => {
+                if addr.port() == src_port.0 {
+                    st.awaited_sequence_for_src_port(src_port)
+                } else {
+                    Some(Sequence(addr.port()))
+                }
+            }
+            PortDirection::FixedBoth(_, _) | PortDirection::None => None,
+        };
+        if let Some(seq) = sequence
+            && st.in_round(seq)
+            && matches!(st.probe_at(seq), ProbeStatus::Awaited(_))
+        {
+            if st.round_has_capacity() {
+                let probe = st.reissue_probe_at(seq, SystemTime::now());
+                Self::send_tcp_probe(network, st, probe)?;
+            } else {
+                return Err(Error::InsufficientCapacity);
             }
         }
         Ok(())
@@ -178,16 +220,22 @@ impl<F: Fn(&Round<'_>) -> Action> Strategy<F> {
     /// time-to-live that was sent in the round as the algorithm will send `EchoRequest` with
     /// larger time-to-live values before the `EchoReply` is received.
     fn recv_response<N: Network>(&self, network: &mut N, st: &mut TracerState) -> Result<()> {
-        let next = network.recv_probe()?;
-        if let Some(resp) = next
-            && self.validate(resp.data())
-        {
-            let resp = StrategyResponse::from((resp, &self.config));
-            if self.check_trace_id(resp.trace_id) && st.in_round(resp.sequence) {
-                st.complete_probe(resp);
+        match network.recv_probe() {
+            Ok(Some(resp)) => {
+                if self.validate(resp.data()) {
+                    let resp = StrategyResponse::from((resp, &self.config));
+                    if self.check_trace_id(resp.trace_id) && st.in_round(resp.sequence) {
+                        st.complete_probe(resp);
+                    }
+                }
+                Ok(())
             }
+            Ok(None) => Ok(()),
+            Err(Error::AddressInUse(addr)) if self.config.protocol == Protocol::Tcp => {
+                self.reissue_tcp_probe(network, st, addr)
+            }
+            Err(err) => Err(err),
         }
-        Ok(())
     }
 
     /// Check if the round is complete and publish the results.
@@ -217,7 +265,7 @@ impl<F: Fn(&Round<'_>) -> Action> Strategy<F> {
     /// If the round completed without receiving an `EchoReply` from the target host then we also
     /// publish the next `ProbeStatus` which is assumed to represent the TTL of the target host.
     #[instrument(skip(self, state), level = "trace")]
-    fn publish_trace(&self, state: &TracerState) -> Action {
+    fn publish_trace(&self, state: &mut TracerState) -> Action {
         let max_received_ttl = if let Some(target_ttl) = state.target_ttl() {
             target_ttl
         } else {
@@ -228,6 +276,7 @@ impl<F: Fn(&Round<'_>) -> Action> Strategy<F> {
                     max_sent_ttl.min(max_received_ttl + TimeToLive(1))
                 })
         };
+        state.sort_probes_by_ttl();
         let probes = state.probes();
         let largest_ttl = max_received_ttl;
         let reason = if state.target_found() {
@@ -863,6 +912,286 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn test_tcp_recv_addr_in_use_reissue() -> anyhow::Result<()> {
+        let sequence = 33434;
+        let src_addr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let target_addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+        let mut network = MockNetwork::new();
+        let mut send_seq = mockall::Sequence::new();
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence)
+                    && probe.src_port == Port(sequence)
+                    && probe.dest_port == Port(80)
+                    && probe.ttl == TimeToLive(1)
+            })
+            .returning(|_| Ok(()));
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence + 1)
+                    && probe.src_port == Port(sequence + 1)
+                    && probe.dest_port == Port(80)
+                    && probe.ttl == TimeToLive(1)
+            })
+            .returning(|_| Ok(()));
+
+        let mut recv_seq = mockall::Sequence::new();
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || {
+                Err(Error::AddressInUse(std::net::SocketAddr::new(
+                    src_addr, sequence,
+                )))
+            });
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || {
+                Ok(Some(Response::TcpReply(ResponseData::new(
+                    SystemTime::now(),
+                    target_addr,
+                    ProtocolResponse::Tcp(TcpProtocolResponse::new(
+                        target_addr,
+                        sequence + 1,
+                        80,
+                        None,
+                    )),
+                ))))
+            });
+
+        let config = StrategyConfig {
+            target_addr,
+            max_rounds: Some(MaxRounds(NonZeroUsize::MIN)),
+            initial_sequence: Sequence(sequence),
+            port_direction: PortDirection::FixedDest(Port(80)),
+            protocol: Protocol::Tcp,
+            ..Default::default()
+        };
+        let tracer = Strategy::new(&config, |_| Action::Continue);
+        let mut state = TracerState::new(config);
+        tracer.send_request(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        assert_eq!(state.probe_at(Sequence(sequence)), ProbeStatus::Skipped);
+        tracer.recv_response(&mut network, &mut state)?;
+        let completed = state
+            .probe_at(Sequence(sequence + 1))
+            .try_into_complete()
+            .unwrap();
+        assert_eq!(completed.ttl, TimeToLive(1));
+        assert_eq!(completed.host, target_addr);
+        Ok(())
+    }
+
+    #[test]
+    fn test_tcp_recv_addr_in_use_out_of_order_reissue() -> anyhow::Result<()> {
+        let sequence = 33434;
+        let src_addr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let hop1_addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let target_addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
+
+        let mut network = MockNetwork::new();
+        let mut send_seq = mockall::Sequence::new();
+        // Send TTL 1 (seq 33434)
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| probe.sequence == Sequence(sequence) && probe.ttl == TimeToLive(1))
+            .returning(|_| Ok(()));
+        // Send TTL 2 (seq 33435) before AddrInUse for seq 33434 is observed
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence + 1) && probe.ttl == TimeToLive(2)
+            })
+            .returning(|_| Ok(()));
+        // Reissue TTL 1 at seq 33436 when AddrInUse for seq 33434 arrives
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence + 2) && probe.ttl == TimeToLive(1)
+            })
+            .returning(|_| Ok(()));
+
+        let mut recv_seq = mockall::Sequence::new();
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(|| Ok(None));
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || Err(Error::AddressInUse(SocketAddr::new(src_addr, sequence))));
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || {
+                Ok(Some(Response::TcpReply(tcp_response_data(
+                    target_addr,
+                    target_addr,
+                    sequence + 1,
+                    80,
+                ))))
+            });
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || {
+                Ok(Some(Response::TimeExceeded(
+                    tcp_response_data(hop1_addr, target_addr, sequence + 2, 80),
+                    IcmpPacketCode(0),
+                    None,
+                )))
+            });
+
+        let config = StrategyConfig {
+            target_addr,
+            max_rounds: Some(MaxRounds(NonZeroUsize::MIN)),
+            initial_sequence: Sequence(sequence),
+            port_direction: PortDirection::FixedDest(Port(80)),
+            protocol: Protocol::Tcp,
+            ..Default::default()
+        };
+        let published_hops = std::cell::RefCell::new(Vec::new());
+        let tracer = Strategy::new(&config, |round| {
+            *published_hops.borrow_mut() = round
+                .probes
+                .iter()
+                .filter_map(|p| match p {
+                    ProbeStatus::Complete(c) => Some((c.ttl, c.host)),
+                    _ => None,
+                })
+                .collect();
+            Action::Stop
+        });
+        let mut state = TracerState::new(config);
+        tracer.send_request(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        tracer.send_request(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        let action = tracer.publish_trace(&mut state);
+        assert_eq!(action, Action::Stop);
+        assert_eq!(
+            *published_hops.borrow(),
+            vec![(TimeToLive(1), hop1_addr), (TimeToLive(2), target_addr)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_tcp_recv_addr_in_use_fixed_src_reissue() -> anyhow::Result<()> {
+        let sequence = 33434;
+        let fixed_src = Port(5000);
+        let src_addr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 2));
+        let target_addr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+
+        let mut network = MockNetwork::new();
+        let mut send_seq = mockall::Sequence::new();
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence)
+                    && probe.src_port == fixed_src
+                    && probe.dest_port == Port(sequence)
+                    && probe.ttl == TimeToLive(1)
+            })
+            .returning(|_| Ok(()));
+        network
+            .expect_send_probe()
+            .times(1)
+            .in_sequence(&mut send_seq)
+            .withf(move |probe| {
+                probe.sequence == Sequence(sequence + 1)
+                    && probe.src_port == fixed_src
+                    && probe.dest_port == Port(sequence + 1)
+                    && probe.ttl == TimeToLive(1)
+            })
+            .returning(|_| Ok(()));
+
+        let mut recv_seq = mockall::Sequence::new();
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || Err(Error::AddressInUse(SocketAddr::new(src_addr, fixed_src.0))));
+        network
+            .expect_recv_probe()
+            .times(1)
+            .in_sequence(&mut recv_seq)
+            .returning(move || {
+                Ok(Some(Response::TcpReply(ResponseData::new(
+                    SystemTime::now(),
+                    target_addr,
+                    ProtocolResponse::Tcp(TcpProtocolResponse::new(
+                        target_addr,
+                        fixed_src.0,
+                        sequence + 1,
+                        None,
+                    )),
+                ))))
+            });
+
+        let config = StrategyConfig {
+            target_addr,
+            max_rounds: Some(MaxRounds(NonZeroUsize::MIN)),
+            initial_sequence: Sequence(sequence),
+            port_direction: PortDirection::FixedSrc(fixed_src),
+            protocol: Protocol::Tcp,
+            ..Default::default()
+        };
+        let tracer = Strategy::new(&config, |_| Action::Continue);
+        let mut state = TracerState::new(config);
+        tracer.send_request(&mut network, &mut state)?;
+        tracer.recv_response(&mut network, &mut state)?;
+        assert_eq!(state.probe_at(Sequence(sequence)), ProbeStatus::Skipped);
+        tracer.recv_response(&mut network, &mut state)?;
+        let completed = state
+            .probe_at(Sequence(sequence + 1))
+            .try_into_complete()
+            .unwrap();
+        assert_eq!(completed.ttl, TimeToLive(1));
+        assert_eq!(completed.host, target_addr);
+        Ok(())
+    }
+
+    fn tcp_response_data(
+        addr: IpAddr,
+        dest_addr: IpAddr,
+        src_port: u16,
+        dest_port: u16,
+    ) -> ResponseData {
+        ResponseData::new(
+            SystemTime::now(),
+            addr,
+            ProtocolResponse::Tcp(TcpProtocolResponse::new(
+                dest_addr, src_port, dest_port, None,
+            )),
+        )
+    }
+
     const fn response_data(now: SystemTime) -> ResponseData {
         ResponseData::new(
             now,
@@ -972,6 +1301,35 @@ mod state {
             &self.buffer[..round_size.0 as usize]
         }
 
+        /// Sort the probes in the current round by TTL so that out-of-order reissued probes
+        /// appear in ascending TTL order when publishing a completed round.
+        pub fn sort_probes_by_ttl(&mut self) {
+            const fn probe_sort_key(probe: &ProbeStatus) -> u8 {
+                match probe {
+                    ProbeStatus::Skipped => 0,
+                    ProbeStatus::Awaited(p) => p.ttl.0,
+                    ProbeStatus::Failed(p) => p.ttl.0,
+                    ProbeStatus::Complete(p) => p.ttl.0,
+                    ProbeStatus::NotSent => u8::MAX,
+                }
+            }
+            let round_size = usize::from(self.sequence - self.round_sequence);
+            let slice = &mut self.buffer[..round_size];
+            if !slice.is_sorted_by_key(probe_sort_key) {
+                slice.sort_by_key(probe_sort_key);
+            }
+        }
+
+        /// Find the sequence number of the first awaited probe with the given `src_port`.
+        pub fn awaited_sequence_for_src_port(&self, src_port: Port) -> Option<Sequence> {
+            self.probes().iter().find_map(|probe| match probe {
+                ProbeStatus::Awaited(awaited) if awaited.src_port == src_port => {
+                    Some(awaited.sequence)
+                }
+                _ => None,
+            })
+        }
+
         /// Get the `ProbeStatus` for `sequence`
         pub fn probe_at(&self, sequence: Sequence) -> ProbeStatus {
             self.buffer[usize::from(sequence - self.round_sequence)].clone()
@@ -1058,15 +1416,29 @@ mod state {
         /// - A new `ProbeStatus` will be created at sequence `4` with a `ttl` of `5`
         #[instrument(skip(self), level = "trace")]
         pub fn reissue_probe(&mut self, sent: SystemTime) -> Probe {
+            self.reissue_probe_at(self.sequence - Sequence(1), sent)
+        }
+
+        /// Re-issue the `Probe` at `sequence` with the next sequence number.
+        ///
+        /// This will mark the `ProbeStatus` at `sequence` as skipped and re-create it with its
+        /// original `ttl` and the current `sequence`.
+        #[instrument(skip(self), level = "trace")]
+        pub fn reissue_probe_at(&mut self, sequence: Sequence, sent: SystemTime) -> Probe {
+            let old_index = usize::from(sequence - self.round_sequence);
+            let ttl = match &self.buffer[old_index] {
+                ProbeStatus::Awaited(awaited) => awaited.ttl,
+                _ => unreachable!("expected ProbeStatus::Awaited"),
+            };
+            self.buffer[old_index] = ProbeStatus::Skipped;
             let probe_index = usize::from(self.sequence - self.round_sequence);
-            self.buffer[probe_index - 1] = ProbeStatus::Skipped;
             let (src_port, dest_port, identifier, flags) = self.probe_data();
             let probe = Probe::new(
                 self.sequence,
                 identifier,
                 src_port,
                 dest_port,
-                self.ttl - TimeToLive(1),
+                ttl,
                 self.round,
                 sent,
                 flags,

@@ -258,6 +258,12 @@ impl Ipv6 {
                         None,
                     )));
                 }
+                SocketError::AddressInUse => {
+                    return Err(Error::AddressInUse(SocketAddr::new(
+                        IpAddr::V6(self.src_addr),
+                        src_port.0,
+                    )));
+                }
                 SocketError::Other(_) => {}
             },
         }
@@ -1823,6 +1829,31 @@ mod tests {
         assert_eq!(None, tos);
         assert_eq!(IcmpPacketCode(1), icmp_code);
         assert_eq!(None, extensions);
+        Ok(())
+    }
+
+    #[test]
+    fn test_recv_tcp_socket_tcp_addr_in_use() -> anyhow::Result<()> {
+        let src_addr = Ipv6Addr::from_str("fd7a:115c:a1e0:ab12:4843:cd96:6263:82a")?;
+        let dest_addr = Ipv6Addr::from_str("2604:a880:ffff:6:1::41c")?;
+
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_take_error()
+            .times(1)
+            .returning(|| Ok(Some(SocketError::AddressInUse)));
+
+        let ipv6 = Ipv6 {
+            src_addr,
+            dest_addr,
+            ..Default::default()
+        };
+        let err = ipv6
+            .recv_tcp_socket(&mut mocket, Port(33434), Port(80))
+            .unwrap_err();
+
+        let expected_addr = SocketAddr::new(IpAddr::V6(src_addr), 33434);
+        assert!(matches!(err, Error::AddressInUse(addr) if addr == expected_addr));
         Ok(())
     }
 
