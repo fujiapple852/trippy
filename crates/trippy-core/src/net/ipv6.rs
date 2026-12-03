@@ -1898,10 +1898,8 @@ mod tests {
             05 65 11 01
             "
         );
-        let expected_recv_from_addr = SocketAddr::new(
-            IpAddr::V6(Ipv6Addr::from_str("2a03:b0c0:fffe::352")?),
-            0,
-        );
+        let expected_recv_from_addr =
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::from_str("2a03:b0c0:fffe::352")?), 0);
         let mut mocket = MockSocket::new();
         mocket
             .expect_recv_from()
@@ -1934,10 +1932,8 @@ mod tests {
             82 c0 82 9a 00 0a 00 00 74 72 69 70 70 79 00 00
             "
         );
-        let expected_recv_from_addr = SocketAddr::new(
-            IpAddr::V6(Ipv6Addr::from_str("2a03:b0c0:fffe::352")?),
-            0,
-        );
+        let expected_recv_from_addr =
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::from_str("2a03:b0c0:fffe::352")?), 0);
         let mut mocket = MockSocket::new();
         mocket
             .expect_recv_from()

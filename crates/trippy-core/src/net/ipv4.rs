@@ -368,8 +368,13 @@ impl Ipv4 {
                 )))
             }
             (Protocol::Udp, IpProtocol::Udp) => {
-                let Some((src_port, dest_port, actual_checksum, identifier, payload_length)) =
-                    extract_udp_packet(ipv4)?
+                let Some(ExtractedUdpPacket {
+                    src_port,
+                    dest_port,
+                    checksum: actual_checksum,
+                    identifier,
+                    payload_length,
+                }) = extract_udp_packet(ipv4)?
                 else {
                     return Ok(None);
                 };
@@ -508,9 +513,17 @@ fn extract_echo_request<'a>(ipv4: &'a Ipv4Packet<'a>) -> Result<EchoRequestPacke
     Ok(EchoRequestPacket::new_view(ipv4.payload())?)
 }
 
+struct ExtractedUdpPacket {
+    src_port: u16,
+    dest_port: u16,
+    checksum: u16,
+    identifier: u16,
+    payload_length: u16,
+}
+
 /// Get the src and dest ports from the original `UdpPacket` packet embedded in the payload.
 #[instrument(level = "trace")]
-fn extract_udp_packet(ipv4: &Ipv4Packet<'_>) -> Result<Option<(u16, u16, u16, u16, u16)>> {
+fn extract_udp_packet(ipv4: &Ipv4Packet<'_>) -> Result<Option<ExtractedUdpPacket>> {
     let nested = UdpPacket::new_view(ipv4.payload())?;
     let Some(payload_length) = nested
         .get_length()
@@ -518,13 +531,13 @@ fn extract_udp_packet(ipv4: &Ipv4Packet<'_>) -> Result<Option<(u16, u16, u16, u1
     else {
         return Ok(None);
     };
-    Ok(Some((
-        nested.get_source(),
-        nested.get_destination(),
-        nested.get_checksum(),
-        ipv4.get_identification(),
+    Ok(Some(ExtractedUdpPacket {
+        src_port: nested.get_source(),
+        dest_port: nested.get_destination(),
+        checksum: nested.get_checksum(),
+        identifier: ipv4.get_identification(),
         payload_length,
-    )))
+    }))
 }
 
 /// Get the src and dest ports from the original `TcpPacket` packet embedded in the payload.
