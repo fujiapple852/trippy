@@ -220,7 +220,7 @@ mod inner {
             &self.config
         }
 
-        pub(super) fn lookup(&self, hostname: &str) -> Result<ResolvedIpAddrs> {
+        fn lookup_system(hostname: &str, addr_family: IpAddrFamily) -> Result<Vec<ResolvedIpAddr>> {
             fn partition<I: Iterator<Item = ResolvedIpAddr>>(
                 all: I,
             ) -> (Vec<ResolvedIpAddr>, Vec<ResolvedIpAddr>) {
@@ -229,6 +229,47 @@ mod inner {
                     IpAddr::V6(_) => Either::Right(ip),
                 })
             }
+            let hints = dns_lookup::AddrInfoHints {
+                socktype: dns_lookup::SockType::Stream.into(),
+                ..dns_lookup::AddrInfoHints::default()
+            };
+            let all = dns_lookup::getaddrinfo(Some(hostname), None, Some(hints))
+                .map_err(|err| {
+                    // `lookup_host` reloads the system nameserver configuration on failure.
+                    let _ = dns_lookup::lookup_host(hostname);
+                    Error::LookupFailed(Box::new(err))
+                })?
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(|err| Error::LookupFailed(Box::new(err)))?
+                .into_iter()
+                .map(|info| ResolvedIpAddr::from(info.sockaddr));
+            Ok(match addr_family {
+                IpAddrFamily::Ipv4Only => {
+                    let (ipv4, _): (Vec<_>, Vec<_>) = partition(all);
+                    if ipv4.is_empty() { vec![] } else { ipv4 }
+                }
+                IpAddrFamily::Ipv6Only => {
+                    let (_, ipv6): (Vec<_>, Vec<_>) = partition(all);
+                    if ipv6.is_empty() { vec![] } else { ipv6 }
+                }
+                IpAddrFamily::Ipv6thenIpv4 => {
+                    let (ipv4, ipv6): (Vec<_>, Vec<_>) = partition(all);
+                    if ipv6.is_empty() { ipv4 } else { ipv6 }
+                }
+                IpAddrFamily::Ipv4thenIpv6 => {
+                    let (ipv4, ipv6): (Vec<_>, Vec<_>) = partition(all);
+                    if ipv4.is_empty() { ipv6 } else { ipv4 }
+                }
+                IpAddrFamily::System => all.collect(),
+            })
+        }
+
+        pub(super) fn lookup(&self, hostname: &str) -> Result<ResolvedIpAddrs> {
+            if matches!(self.provider, DnsProvider::TrustDns(_)) && hostname.contains('%') {
+                if let Ok(addrs) = Self::lookup_system(hostname, self.config.addr_family) {
+                    return Ok(ResolvedIpAddrs::from_resolved(addrs));
+                }
+            }
             match &self.provider {
                 DnsProvider::TrustDns(resolver) => Ok(resolver
                     .lookup_ip(hostname)
@@ -236,41 +277,7 @@ mod inner {
                     .iter()
                     .map(ResolvedIpAddr::from)
                     .collect::<Vec<_>>()),
-                DnsProvider::DnsLookup => {
-                    let hints = dns_lookup::AddrInfoHints {
-                        socktype: dns_lookup::SockType::Stream.into(),
-                        ..dns_lookup::AddrInfoHints::default()
-                    };
-                    let all = dns_lookup::getaddrinfo(Some(hostname), None, Some(hints))
-                        .map_err(|err| {
-                            // `lookup_host` reloads the system nameserver configuration on failure.
-                            let _ = dns_lookup::lookup_host(hostname);
-                            Error::LookupFailed(Box::new(err))
-                        })?
-                        .collect::<std::io::Result<Vec<_>>>()
-                        .map_err(|err| Error::LookupFailed(Box::new(err)))?
-                        .into_iter()
-                        .map(|info| ResolvedIpAddr::from(info.sockaddr));
-                    Ok(match self.config.addr_family {
-                        IpAddrFamily::Ipv4Only => {
-                            let (ipv4, _): (Vec<_>, Vec<_>) = partition(all);
-                            if ipv4.is_empty() { vec![] } else { ipv4 }
-                        }
-                        IpAddrFamily::Ipv6Only => {
-                            let (_, ipv6): (Vec<_>, Vec<_>) = partition(all);
-                            if ipv6.is_empty() { vec![] } else { ipv6 }
-                        }
-                        IpAddrFamily::Ipv6thenIpv4 => {
-                            let (ipv4, ipv6): (Vec<_>, Vec<_>) = partition(all);
-                            if ipv6.is_empty() { ipv4 } else { ipv6 }
-                        }
-                        IpAddrFamily::Ipv4thenIpv6 => {
-                            let (ipv4, ipv6): (Vec<_>, Vec<_>) = partition(all);
-                            if ipv4.is_empty() { ipv6 } else { ipv4 }
-                        }
-                        IpAddrFamily::System => all.collect(),
-                    })
-                }
+                DnsProvider::DnsLookup => Self::lookup_system(hostname, self.config.addr_family),
             }
             .map(ResolvedIpAddrs::from_resolved)
         }
@@ -602,6 +609,19 @@ mod tests {
             .next()
             .expect("one resolved address");
         assert_eq!(1, addr.ipv6_scope_id());
+
+        let resolver = DnsResolver::start(Config::new(
+            ResolveMethod::Google,
+            IpAddrFamily::System,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        ))?;
+        let addr = resolver
+            .lookup("fe80::1%2")?
+            .iter_resolved()
+            .next()
+            .expect("one resolved address");
+        assert_eq!(2, addr.ipv6_scope_id());
         Ok(())
     }
 }
