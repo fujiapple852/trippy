@@ -265,10 +265,11 @@ mod inner {
         }
 
         pub(super) fn lookup(&self, hostname: &str) -> Result<ResolvedIpAddrs> {
-            if matches!(self.provider, DnsProvider::TrustDns(_)) && hostname.contains('%') {
-                if let Ok(addrs) = Self::lookup_system(hostname, self.config.addr_family) {
-                    return Ok(ResolvedIpAddrs::from_resolved(addrs));
-                }
+            if matches!(self.provider, DnsProvider::TrustDns(_))
+                && hostname.contains('%')
+                && let Ok(addrs) = Self::lookup_system(hostname, self.config.addr_family)
+            {
+                return Ok(ResolvedIpAddrs::from_resolved(addrs));
             }
             match &self.provider {
                 DnsProvider::TrustDns(resolver) => Ok(resolver
