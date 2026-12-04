@@ -31,6 +31,7 @@ impl Tracer {
         interface: Option<String>,
         source_addr: Option<IpAddr>,
         target_addr: IpAddr,
+        target_ipv6_scope_id: u32,
         privilege_mode: PrivilegeMode,
         protocol: Protocol,
         packet_size: PacketSize,
@@ -59,6 +60,7 @@ impl Tracer {
                 interface,
                 source_addr,
                 target_addr,
+                target_ipv6_scope_id,
                 privilege_mode,
                 protocol,
                 packet_size,
@@ -383,6 +385,12 @@ impl Tracer {
         self.inner.target_addr()
     }
 
+    /// The IPv6 scope identifier of the target address.
+    #[must_use]
+    pub fn target_ipv6_scope_id(&self) -> u32 {
+        self.inner.target_ipv6_scope_id()
+    }
+
     /// The packet size of the tracer.
     #[must_use]
     pub fn packet_size(&self) -> PacketSize {
@@ -508,6 +516,7 @@ mod inner {
         source_addr: Option<IpAddr>,
         interface: Option<String>,
         target_addr: IpAddr,
+        target_ipv6_scope_id: u32,
         privilege_mode: PrivilegeMode,
         protocol: Protocol,
         packet_size: PacketSize,
@@ -540,6 +549,7 @@ mod inner {
             interface: Option<String>,
             source_addr: Option<IpAddr>,
             target_addr: IpAddr,
+            target_ipv6_scope_id: u32,
             privilege_mode: PrivilegeMode,
             protocol: Protocol,
             packet_size: PacketSize,
@@ -567,6 +577,7 @@ mod inner {
                 source_addr,
                 interface,
                 target_addr,
+                target_ipv6_scope_id,
                 privilege_mode,
                 protocol,
                 packet_size,
@@ -644,6 +655,10 @@ mod inner {
 
         pub(super) const fn target_addr(&self) -> IpAddr {
             self.target_addr
+        }
+
+        pub(super) const fn target_ipv6_scope_id(&self) -> u32 {
+            self.target_ipv6_scope_id
         }
 
         pub(super) const fn packet_size(&self) -> PacketSize {
@@ -725,10 +740,11 @@ mod inner {
             let source_addr = match self.source_addr {
                 None => SourceAddr::discover::<SocketImpl, PlatformImpl>(
                     self.target_addr,
+                    self.target_ipv6_scope_id,
                     self.port_direction,
                     self.interface.as_deref(),
                 )?,
-                Some(addr) => SourceAddr::validate::<SocketImpl>(addr)?,
+                Some(addr) => SourceAddr::validate::<SocketImpl>(addr, self.target_ipv6_scope_id)?,
             };
             self.src
                 .set(source_addr)
@@ -769,6 +785,7 @@ mod inner {
                 protocol: self.protocol,
                 source_addr,
                 target_addr: self.target_addr,
+                target_ipv6_scope_id: self.target_ipv6_scope_id,
                 packet_size: self.packet_size,
                 payload_pattern: self.payload_pattern,
                 initial_sequence: self.initial_sequence,

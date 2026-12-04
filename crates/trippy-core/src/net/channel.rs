@@ -66,6 +66,7 @@ impl<S: Socket> Channel<S> {
             (IpAddr::V6(src_addr), IpAddr::V6(dest_addr)) => FamilyConfig::V6(Ipv6 {
                 src_addr,
                 dest_addr,
+                dest_scope_id: config.target_ipv6_scope_id,
                 packet_size: config.packet_size,
                 payload_pattern: config.payload_pattern,
                 privilege_mode: config.privilege_mode,
