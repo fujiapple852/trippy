@@ -44,9 +44,16 @@ fn start_tracers(
     addrs
         .iter()
         .enumerate()
-        .map(|(i, TargetInfo { hostname, addr })| {
-            start_tracer(cfg, hostname, *addr, pid + i as u16)
-        })
+        .map(
+            |(
+                i,
+                TargetInfo {
+                    hostname,
+                    addr,
+                    ipv6_scope_id,
+                },
+            )| start_tracer(cfg, hostname, *addr, *ipv6_scope_id, pid + i as u16),
+        )
         .collect::<anyhow::Result<Vec<_>>>()
 }
 
@@ -56,9 +63,11 @@ fn start_tracer(
     cfg: &TrippyConfig,
     target_host: &str,
     target_addr: IpAddr,
+    target_ipv6_scope_id: u32,
     trace_identifier: u16,
 ) -> Result<TraceInfo, Error> {
     let (tracer, _) = Builder::new(target_addr)
+        .target_ipv6_scope_id(target_ipv6_scope_id)
         .interface(cfg.interface.clone())
         .source_addr(cfg.source_addr)
         .privilege_mode(cfg.privilege_mode)
@@ -123,7 +132,7 @@ fn resolve_targets(cfg: &TrippyConfig, resolver: &DnsResolver) -> anyhow::Result
         .iter()
         .flat_map(|target| match resolver.lookup(target) {
             Ok(addrs) => addrs
-                .into_iter()
+                .iter_resolved()
                 .enumerate()
                 .take_while(|(i, _)| if cfg.dns_resolve_all { true } else { *i == 0 })
                 .map(|(i, addr)| {
@@ -132,7 +141,11 @@ fn resolve_targets(cfg: &TrippyConfig, resolver: &DnsResolver) -> anyhow::Result
                     } else {
                         target.clone()
                     };
-                    Ok(TargetInfo { hostname, addr })
+                    Ok(TargetInfo {
+                        hostname,
+                        addr: addr.addr(),
+                        ipv6_scope_id: addr.ipv6_scope_id(),
+                    })
                 })
                 .collect::<Vec<_>>()
                 .into_iter(),
@@ -252,4 +265,24 @@ impl TraceInfo {
 struct TargetInfo {
     pub hostname: String,
     pub addr: IpAddr,
+    pub ipv6_scope_id: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TrippyConfig, resolve_targets, start_dns_resolver};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_resolve_targets_preserves_ipv6_scope_id() -> anyhow::Result<()> {
+        let cfg = TrippyConfig {
+            targets: vec![String::from("fe80::1%2")],
+            ..TrippyConfig::default()
+        };
+        let resolver = start_dns_resolver(&cfg)?;
+        let targets = resolve_targets(&cfg, &resolver)?;
+        assert_eq!(1, targets.len());
+        assert_eq!(2, targets[0].ipv6_scope_id);
+        Ok(())
+    }
 }
