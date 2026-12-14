@@ -17,7 +17,7 @@ use std::rc::Rc;
 use trippy_core::{
     Dscp, Ecn, Extension, Extensions, IcmpPacketType, MplsLabelStackMember, UnknownExtension,
 };
-use trippy_core::{Hop, NatStatus};
+use trippy_core::{FlowId, Hop, NatStatus, State};
 use trippy_dns::{AsInfo, DnsEntry, DnsResolver, Resolved, Resolver, Unresolved};
 
 /// Render the table of data about the hops.
@@ -150,6 +150,7 @@ fn new_cell(
     config: &TuiConfig,
 ) -> Cell<'static> {
     let is_target = app.tracer_data().is_target(hop, app.selected_flow);
+    let show_flow_loss = is_flow_loss_shown(app.selected_flow);
     let total_recv = hop.total_recv();
     match column {
         ColumnType::Ttl => render_usize_cell(hop.ttl().into()),
@@ -181,13 +182,36 @@ fn new_cell(
         ColumnType::LastIcmpPacketType => render_icmp_packet_type_cell(hop.last_icmp_packet_type()),
         ColumnType::LastIcmpPacketCode => render_icmp_packet_code_cell(hop.last_icmp_packet_type()),
         ColumnType::LastNatStatus => render_nat_cell(hop.last_nat_status()),
-        ColumnType::Floss => render_usize_cell(hop.total_forward_loss()),
-        ColumnType::Bloss => render_usize_cell(hop.total_backward_loss()),
-        ColumnType::FlossPct => render_pct_cell(hop.forward_loss_pct()),
+        ColumnType::Floss => {
+            if show_flow_loss {
+                render_usize_cell(hop.total_forward_loss())
+            } else {
+                Cell::from(t!("na"))
+            }
+        }
+        ColumnType::Bloss => {
+            if show_flow_loss {
+                render_usize_cell(hop.total_backward_loss())
+            } else {
+                Cell::from(t!("na"))
+            }
+        }
+        ColumnType::FlossPct => {
+            if show_flow_loss {
+                render_pct_cell(hop.forward_loss_pct())
+            } else {
+                Cell::from(t!("na"))
+            }
+        }
         ColumnType::Dscp => render_dscp_cell(hop.dscp()),
         ColumnType::Ecn => render_ecn_cell(hop.ecn()),
         ColumnType::Asn => render_asn_cell(hop, dns, config),
     }
+}
+
+/// Returns `true` if the flow loss columns apply to the selected flow.
+fn is_flow_loss_shown(selected_flow: FlowId) -> bool {
+    selected_flow != State::default_flow_id()
 }
 
 fn render_usize_cell(value: usize) -> Cell<'static> {
@@ -795,4 +819,17 @@ fn fmt_details_line(
     format!(
         "{addr}{nat_fmt} [{index} of {count}]\n{hosts_rendered}\n{as_fmt}\n{geoip_fmt}\n{ext_fmt}"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+
+    #[test_case(State::default_flow_id(), false; "combined flow")]
+    #[test_case(FlowId(1), true; "flow 1")]
+    #[test_case(FlowId(2), true; "flow 2")]
+    fn flow_loss_is_shown(selected_flow: FlowId, expected: bool) {
+        assert_eq!(is_flow_loss_shown(selected_flow), expected);
+    }
 }
