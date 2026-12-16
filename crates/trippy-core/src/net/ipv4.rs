@@ -368,8 +368,16 @@ impl Ipv4 {
                 )))
             }
             (Protocol::Udp, IpProtocol::Udp) => {
-                let (src_port, dest_port, actual_checksum, identifier, payload_length) =
-                    extract_udp_packet(ipv4)?;
+                let Some(ExtractedUdpPacket {
+                    src_port,
+                    dest_port,
+                    checksum: actual_checksum,
+                    identifier,
+                    payload_length,
+                }) = extract_udp_packet(ipv4)?
+                else {
+                    return Ok(None);
+                };
                 let expected_checksum =
                     self.calc_udp_checksum(Port(src_port), Port(dest_port), payload_length)?;
                 Some(ProtocolResponse::Udp(UdpProtocolResponse::new(
@@ -505,17 +513,31 @@ fn extract_echo_request<'a>(ipv4: &'a Ipv4Packet<'a>) -> Result<EchoRequestPacke
     Ok(EchoRequestPacket::new_view(ipv4.payload())?)
 }
 
+struct ExtractedUdpPacket {
+    src_port: u16,
+    dest_port: u16,
+    checksum: u16,
+    identifier: u16,
+    payload_length: u16,
+}
+
 /// Get the src and dest ports from the original `UdpPacket` packet embedded in the payload.
 #[instrument(level = "trace")]
-fn extract_udp_packet(ipv4: &Ipv4Packet<'_>) -> Result<(u16, u16, u16, u16, u16)> {
+fn extract_udp_packet(ipv4: &Ipv4Packet<'_>) -> Result<Option<ExtractedUdpPacket>> {
     let nested = UdpPacket::new_view(ipv4.payload())?;
-    Ok((
-        nested.get_source(),
-        nested.get_destination(),
-        nested.get_checksum(),
-        ipv4.get_identification(),
-        nested.get_length() - UdpPacket::minimum_packet_size() as u16,
-    ))
+    let Some(payload_length) = nested
+        .get_length()
+        .checked_sub(UdpPacket::minimum_packet_size() as u16)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ExtractedUdpPacket {
+        src_port: nested.get_source(),
+        dest_port: nested.get_destination(),
+        checksum: nested.get_checksum(),
+        identifier: ipv4.get_identification(),
+        payload_length,
+    }))
 }
 
 /// Get the src and dest ports from the original `TcpPacket` packet embedded in the payload.
@@ -1979,6 +2001,38 @@ mod tests {
         assert!(!has_magic);
         assert_eq!(IcmpPacketCode(0), icmp_code);
         assert_eq!(None, extensions);
+        Ok(())
+    }
+
+    // This ICMPv4 TimeExceeded packet has a quoted UDP header with length = 0 (< 8) and must be
+    // discarded without panicking.
+    #[test]
+    fn test_icmp_time_exceeded_udp_invalid_length_ignored() -> anyhow::Result<()> {
+        let expected_read_buf = hex_literal::hex!(
+            "
+            45 c0 00 70 0e c8 00 00 40 01 e7 9e c0 a8 01 01
+            c0 a8 01 15 0b 00 12 98 00 00 00 00 45 00 00 54
+            90 69 00 00 01 11 0b ea c0 a8 01 15 8e fa cc 8e
+            7c 55 81 06 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+           "
+        );
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_read()
+            .times(1)
+            .returning(mocket_read!(expected_read_buf));
+        let ipv4 = Ipv4 {
+            protocol: Protocol::Udp,
+            src_addr: Ipv4Addr::from_str("192.168.1.21")?,
+            dest_addr: Ipv4Addr::from_str("9.9.9.9")?,
+            icmp_extension_mode: IcmpExtensionParseMode::Disabled,
+            ..Default::default()
+        };
+        let resp = ipv4.recv_icmp_probe(&mut mocket)?;
+        assert!(resp.is_none());
         Ok(())
     }
 
