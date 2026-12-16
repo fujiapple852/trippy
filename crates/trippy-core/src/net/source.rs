@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::net::platform::Platform;
 use crate::net::socket::Socket;
 use crate::types::Port;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 
 /// The port used for local address discovery if not dest port is available.
 const DISCOVERY_PORT: Port = Port(80);
@@ -16,23 +16,29 @@ impl SourceAddr {
     /// Discover the source `IpAddr`.
     pub fn discover<S: Socket, P: Platform>(
         target_addr: IpAddr,
+        target_ipv6_scope_id: u32,
         port_direction: PortDirection,
         interface: Option<&str>,
     ) -> Result<IpAddr> {
         let port = port_direction.dest().unwrap_or(DISCOVERY_PORT).0;
         match interface.as_ref() {
             Some(interface) => P::lookup_interface_addr(target_addr, interface),
-            None => P::discover_local_addr(target_addr, port),
+            None => P::discover_local_addr(target_addr, port, target_ipv6_scope_id),
         }
     }
 
     /// Validate that we can bind to the source `IpAddr`.
-    pub fn validate<S: Socket>(source_addr: IpAddr) -> Result<IpAddr> {
+    pub fn validate<S: Socket>(source_addr: IpAddr, target_ipv6_scope_id: u32) -> Result<IpAddr> {
         let mut socket = match source_addr {
             IpAddr::V4(_) => S::new_udp_dgram_socket_ipv4(),
             IpAddr::V6(_) => S::new_udp_dgram_socket_ipv6(),
         }?;
-        let sock_addr = SocketAddr::new(source_addr, 0);
+        let sock_addr = match source_addr {
+            IpAddr::V6(addr) if addr.is_unicast_link_local() => {
+                SocketAddr::V6(SocketAddrV6::new(addr, 0, 0, target_ipv6_scope_id))
+            }
+            _ => SocketAddr::new(source_addr, 0),
+        };
         match socket.bind(sock_addr) {
             Ok(()) => Ok(source_addr),
             Err(_) => Err(InvalidSourceAddr(sock_addr.ip())),
@@ -64,13 +70,21 @@ mod tests {
 
         let ctx = MockPlatform::discover_local_addr_context();
         ctx.expect()
-            .with(predicate::eq(expected_target), predicate::eq(expected_port))
+            .with(
+                predicate::eq(expected_target),
+                predicate::eq(expected_port),
+                predicate::eq(0),
+            )
             .times(1)
-            .returning(move |_, _| Ok(expected_src));
+            .returning(move |_, _, _| Ok(expected_src));
 
-        let src_addr =
-            SourceAddr::discover::<MockSocket, MockPlatform>(expected_target, direction, interface)
-                .unwrap();
+        let src_addr = SourceAddr::discover::<MockSocket, MockPlatform>(
+            expected_target,
+            0,
+            direction,
+            interface,
+        )
+        .unwrap();
         assert_eq!(expected_src, src_addr);
     }
 
@@ -86,13 +100,21 @@ mod tests {
 
         let ctx = MockPlatform::discover_local_addr_context();
         ctx.expect()
-            .with(predicate::eq(expected_target), predicate::eq(expected_port))
+            .with(
+                predicate::eq(expected_target),
+                predicate::eq(expected_port),
+                predicate::eq(0),
+            )
             .times(1)
-            .returning(move |_, _| Ok(expected_src));
+            .returning(move |_, _, _| Ok(expected_src));
 
-        let src_addr =
-            SourceAddr::discover::<MockSocket, MockPlatform>(expected_target, direction, interface)
-                .unwrap();
+        let src_addr = SourceAddr::discover::<MockSocket, MockPlatform>(
+            expected_target,
+            0,
+            direction,
+            interface,
+        )
+        .unwrap();
         assert_eq!(expected_src, src_addr);
     }
 
@@ -108,14 +130,79 @@ mod tests {
 
         let ctx = MockPlatform::discover_local_addr_context();
         ctx.expect()
-            .with(predicate::eq(expected_target), predicate::eq(expected_port))
+            .with(
+                predicate::eq(expected_target),
+                predicate::eq(expected_port),
+                predicate::eq(0),
+            )
             .times(1)
-            .returning(move |_, _| Ok(expected_src));
+            .returning(move |_, _, _| Ok(expected_src));
 
-        let src_addr =
-            SourceAddr::discover::<MockSocket, MockPlatform>(expected_target, direction, interface)
-                .unwrap();
+        let src_addr = SourceAddr::discover::<MockSocket, MockPlatform>(
+            expected_target,
+            0,
+            direction,
+            interface,
+        )
+        .unwrap();
         assert_eq!(expected_src, src_addr);
+    }
+
+    #[test]
+    fn test_discover_local_addr_ipv6_scope() {
+        let _m = MTX.lock();
+
+        let direction = PortDirection::None;
+        let interface = None;
+        let expected_target = IpAddr::from_str("fe80::1").unwrap();
+        let expected_port = DISCOVERY_PORT.0;
+        let expected_src = IpAddr::from_str("fe80::2").unwrap();
+
+        let ctx = MockPlatform::discover_local_addr_context();
+        ctx.expect()
+            .with(
+                predicate::eq(expected_target),
+                predicate::eq(expected_port),
+                predicate::eq(2),
+            )
+            .times(1)
+            .returning(move |_, _, _| Ok(expected_src));
+
+        let src_addr = SourceAddr::discover::<MockSocket, MockPlatform>(
+            expected_target,
+            2,
+            direction,
+            interface,
+        )
+        .unwrap();
+        assert_eq!(expected_src, src_addr);
+    }
+
+    #[test]
+    fn test_validate_link_local_ipv6_uses_target_scope() {
+        let _m = MTX.lock();
+
+        let addr = IpAddr::from_str("fe80::2").unwrap();
+        let expected_bind_addr = SocketAddr::V6(SocketAddrV6::new(
+            std::net::Ipv6Addr::from_str("fe80::2").unwrap(),
+            0,
+            0,
+            2,
+        ));
+
+        let ctx = MockSocket::new_udp_dgram_socket_ipv6_context();
+        ctx.expect().times(1).returning(move || {
+            let mut mocket = MockSocket::new();
+            mocket
+                .expect_bind()
+                .with(predicate::eq(expected_bind_addr))
+                .times(1)
+                .returning(|_| Ok(()));
+            Ok(mocket)
+        });
+
+        let src_addr = SourceAddr::validate::<MockSocket>(addr, 2).unwrap();
+        assert_eq!(addr, src_addr);
     }
 
     #[test]
@@ -137,9 +224,13 @@ mod tests {
             .times(1)
             .returning(move |_, _| Ok(expected_src));
 
-        let src_addr =
-            SourceAddr::discover::<MockSocket, MockPlatform>(expected_target, direction, interface)
-                .unwrap();
+        let src_addr = SourceAddr::discover::<MockSocket, MockPlatform>(
+            expected_target,
+            0,
+            direction,
+            interface,
+        )
+        .unwrap();
         assert_eq!(expected_src, src_addr);
     }
 
@@ -161,7 +252,7 @@ mod tests {
             Ok(mocket)
         });
 
-        let src_addr = SourceAddr::validate::<MockSocket>(addr).unwrap();
+        let src_addr = SourceAddr::validate::<MockSocket>(addr, 0).unwrap();
         assert_eq!(addr, src_addr);
     }
 
@@ -183,7 +274,7 @@ mod tests {
             Ok(mocket)
         });
 
-        let src_addr = SourceAddr::validate::<MockSocket>(addr).unwrap();
+        let src_addr = SourceAddr::validate::<MockSocket>(addr, 0).unwrap();
         assert_eq!(addr, src_addr);
     }
 
@@ -205,7 +296,7 @@ mod tests {
             Ok(mocket)
         });
 
-        let err = SourceAddr::validate::<MockSocket>(addr).unwrap_err();
+        let err = SourceAddr::validate::<MockSocket>(addr, 0).unwrap_err();
         assert!(matches!(err, InvalidSourceAddr(_)));
     }
 }

@@ -77,8 +77,8 @@ impl Platform for PlatformImpl {
         }
     }
 
-    fn discover_local_addr(target_addr: IpAddr, _port: u16) -> Result<IpAddr> {
-        routing_interface_query(target_addr)
+    fn discover_local_addr(target_addr: IpAddr, _port: u16, ipv6_scope_id: u32) -> Result<IpAddr> {
+        routing_interface_query(target_addr, ipv6_scope_id)
     }
 }
 
@@ -635,7 +635,7 @@ impl From<ErrorKind> for StdIoError {
 /// occurs on the socket."  We use `SIO_ROUTING_INTERFACE_QUERY` instead.
 #[expect(clippy::cast_sign_loss)]
 #[instrument(level = "trace")]
-fn routing_interface_query(target: IpAddr) -> Result<IpAddr> {
+fn routing_interface_query(target: IpAddr, ipv6_scope_id: u32) -> Result<IpAddr> {
     let mut src_buf = [0; 1024];
     let src: *mut c_void = src_buf.as_mut_ptr().cast();
     let mut bytes = 0;
@@ -643,7 +643,11 @@ fn routing_interface_query(target: IpAddr) -> Result<IpAddr> {
         IpAddr::V4(_) => SocketImpl::new_udp_dgram_socket_ipv4(),
         IpAddr::V6(_) => SocketImpl::new_udp_dgram_socket_ipv6(),
     }?;
-    let (dest, destlen) = socketaddr_to_sockaddr(SocketAddr::new(target, 0));
+    let target_sock_addr = match target {
+        IpAddr::V4(_) => SocketAddr::new(target, 0),
+        IpAddr::V6(addr) => SocketAddr::V6(SocketAddrV6::new(addr, 0, 0, ipv6_scope_id)),
+    };
+    let (dest, destlen) = socketaddr_to_sockaddr(target_sock_addr);
     syscall!(
         WSAIoctl(
             socket.inner.as_raw_socket() as _,

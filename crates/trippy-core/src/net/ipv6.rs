@@ -10,7 +10,7 @@ use crate::probe::{
 use crate::types::{PacketSize, PayloadPattern, Sequence, TraceId};
 use crate::{Flags, Port, PrivilegeMode, Protocol, TypeOfService};
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::time::SystemTime;
 use tracing::instrument;
 use trippy_packet::IpProtocol;
@@ -52,6 +52,7 @@ const MAGIC: &[u8] = b"trippy";
 pub struct Ipv6 {
     pub src_addr: Ipv6Addr,
     pub dest_addr: Ipv6Addr,
+    pub dest_scope_id: u32,
     pub packet_size: PacketSize,
     pub payload_pattern: PayloadPattern,
     pub privilege_mode: PrivilegeMode,
@@ -66,6 +67,7 @@ impl Default for Ipv6 {
         Self {
             src_addr: Ipv6Addr::UNSPECIFIED,
             dest_addr: Ipv6Addr::UNSPECIFIED,
+            dest_scope_id: 0,
             packet_size: PacketSize(0),
             payload_pattern: PayloadPattern(0),
             privilege_mode: PrivilegeMode::Privileged,
@@ -78,6 +80,24 @@ impl Default for Ipv6 {
 }
 
 impl Ipv6 {
+    fn dest_socket_addr(&self, port: u16) -> SocketAddr {
+        SocketAddr::V6(SocketAddrV6::new(
+            self.dest_addr,
+            port,
+            0,
+            self.dest_scope_id,
+        ))
+    }
+
+    fn src_socket_addr(&self, port: u16) -> SocketAddr {
+        let scope_id = if self.src_addr.is_unicast_link_local() {
+            self.dest_scope_id
+        } else {
+            0
+        };
+        SocketAddr::V6(SocketAddrV6::new(self.src_addr, port, 0, scope_id))
+    }
+
     /// Dispatch an ICMP probe.
     #[instrument(skip(self, icmp_send_socket), level = "trace")]
     pub fn dispatch_icmp_probe<S: Socket>(
@@ -98,7 +118,7 @@ impl Ipv6 {
         )?;
         icmp_send_socket.set_unicast_hops_v6(probe.ttl.0)?;
         icmp_send_socket.set_tclass_v6(u32::from(self.tos.0))?;
-        let remote_addr = SocketAddr::new(IpAddr::V6(self.dest_addr), 0);
+        let remote_addr = self.dest_socket_addr(0);
         icmp_send_socket.send_to(echo_request.packet(), remote_addr)?;
         Ok(())
     }
@@ -156,15 +176,15 @@ impl Ipv6 {
         // Note that we set the port to be 0 in the remote `SocketAddr` as the target port is
         // encoded in the `UDP` packet.  If we (redundantly) set the target port here then
         // the `send_to` will fail with `EINVAL`.
-        let remote_addr = SocketAddr::new(IpAddr::V6(self.dest_addr), 0);
+        let remote_addr = self.dest_socket_addr(0);
         udp_send_socket.send_to(udp.packet(), remote_addr)?;
         Ok(())
     }
 
     #[instrument(skip(self), level = "trace")]
     fn dispatch_udp_probe_non_raw<S: Socket>(&self, probe: &Probe, payload: &[u8]) -> Result<()> {
-        let local_addr = SocketAddr::new(IpAddr::V6(self.src_addr), probe.src_port.0);
-        let remote_addr = SocketAddr::new(IpAddr::V6(self.dest_addr), probe.dest_port.0);
+        let local_addr = self.src_socket_addr(probe.src_port.0);
+        let remote_addr = self.dest_socket_addr(probe.dest_port.0);
         let mut socket = S::new_udp_send_socket_ipv6(false)?;
         socket
             .bind(local_addr)
@@ -181,7 +201,7 @@ impl Ipv6 {
     #[instrument(skip(self), level = "trace")]
     pub fn dispatch_tcp_probe<S: Socket>(&self, probe: &Probe) -> Result<S> {
         let mut socket = S::new_stream_socket_ipv6()?;
-        let local_addr = SocketAddr::new(IpAddr::V6(self.src_addr), probe.src_port.0);
+        let local_addr = self.src_socket_addr(probe.src_port.0);
         socket
             .bind(local_addr)
             .map_err(Error::IoError)
@@ -189,7 +209,7 @@ impl Ipv6 {
             .map_err(|err| ErrorMapper::addr_in_use(err, local_addr))?;
         socket.set_unicast_hops_v6(probe.ttl.0)?;
         socket.set_tclass_v6(u32::from(self.tos.0))?;
-        let remote_addr = SocketAddr::new(IpAddr::V6(self.dest_addr), probe.dest_port.0);
+        let remote_addr = self.dest_socket_addr(probe.dest_port.0);
         socket
             .connect(remote_addr)
             .map_err(Error::IoError)
@@ -494,6 +514,7 @@ mod tests {
     use crate::net::socket::MockSocket;
     use crate::{Flags, Port, RoundId, TimeToLive};
     use mockall::predicate;
+    use std::net::SocketAddrV6;
     use std::str::FromStr;
     use std::sync::Mutex;
 
@@ -532,6 +553,47 @@ mod tests {
         let ipv6 = Ipv6 {
             src_addr,
             dest_addr,
+            packet_size,
+            payload_pattern,
+            ..Default::default()
+        };
+        ipv6.dispatch_icmp_probe(&mut mocket, &probe)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_dispatch_icmp_probe_preserves_ipv6_scope_id() -> anyhow::Result<()> {
+        let probe = make_icmp_probe();
+        let src_addr = Ipv6Addr::from_str("fe80::2")?;
+        let dest_addr = Ipv6Addr::from_str("fe80::1")?;
+        let packet_size = PacketSize(48);
+        let payload_pattern = PayloadPattern(0x00);
+        let expected_send_to_buf = hex_literal::hex!("80 00 fb 4b 04 d2 82 9a");
+        let expected_send_to_addr = SocketAddr::V6(SocketAddrV6::new(dest_addr, 0, 0, 2));
+
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_send_to()
+            .with(
+                predicate::eq(expected_send_to_buf),
+                predicate::eq(expected_send_to_addr),
+            )
+            .times(1)
+            .returning(|_, _| Ok(()));
+        mocket
+            .expect_set_unicast_hops_v6()
+            .times(1)
+            .with(predicate::eq(10))
+            .returning(|_| Ok(()));
+        mocket
+            .expect_set_tclass_v6()
+            .times(1)
+            .with(predicate::eq(0))
+            .returning(|_| Ok(()));
+        let ipv6 = Ipv6 {
+            src_addr,
+            dest_addr,
+            dest_scope_id: 2,
             packet_size,
             payload_pattern,
             ..Default::default()
@@ -1050,6 +1112,46 @@ mod tests {
         let ipv6 = Ipv6 {
             src_addr,
             dest_addr,
+            ..Default::default()
+        };
+        ipv6.dispatch_tcp_probe::<MockSocket>(&probe)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_dispatch_tcp_probe_preserves_ipv6_scope_id() -> anyhow::Result<()> {
+        let _m = MTX.lock();
+        let probe = make_udp_probe(123, 456);
+        let src_addr = Ipv6Addr::from_str("fe80::2")?;
+        let dest_addr = Ipv6Addr::from_str("fe80::1")?;
+        let expected_bind_addr = SocketAddr::V6(SocketAddrV6::new(src_addr, 123, 0, 2));
+        let expected_connect_addr = SocketAddr::V6(SocketAddrV6::new(dest_addr, 456, 0, 2));
+
+        let ctx = MockSocket::new_stream_socket_ipv6_context();
+        ctx.expect().returning(move || {
+            let mut mocket = MockSocket::new();
+            mocket
+                .expect_bind()
+                .with(predicate::eq(expected_bind_addr))
+                .times(1)
+                .returning(|_| Ok(()));
+            mocket
+                .expect_set_unicast_hops_v6()
+                .times(1)
+                .returning(|_| Ok(()));
+            mocket.expect_set_tclass_v6().times(1).returning(|_| Ok(()));
+            mocket
+                .expect_connect()
+                .with(predicate::eq(expected_connect_addr))
+                .times(1)
+                .returning(|_| Ok(()));
+            Ok(mocket)
+        });
+
+        let ipv6 = Ipv6 {
+            src_addr,
+            dest_addr,
+            dest_scope_id: 2,
             ..Default::default()
         };
         ipv6.dispatch_tcp_probe::<MockSocket>(&probe)?;

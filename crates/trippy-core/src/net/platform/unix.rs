@@ -11,8 +11,8 @@ impl Platform for PlatformImpl {
     fn lookup_interface_addr(addr: IpAddr, name: &str) -> Result<IpAddr> {
         address::lookup_interface_addr(addr, name)
     }
-    fn discover_local_addr(target_addr: IpAddr, port: u16) -> Result<IpAddr> {
-        address::discover_local_addr(target_addr, port)
+    fn discover_local_addr(target_addr: IpAddr, port: u16, ipv6_scope_id: u32) -> Result<IpAddr> {
+        address::discover_local_addr(target_addr, port, ipv6_scope_id)
     }
 }
 
@@ -22,7 +22,7 @@ mod address {
     use crate::net::platform::Ipv4ByteOrder;
     use crate::net::socket::Socket;
     use nix::sys::socket::{AddressFamily, SockaddrLike};
-    use std::net::{IpAddr, SocketAddr};
+    use std::net::{IpAddr, SocketAddr, SocketAddrV6};
     use tracing::instrument;
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -139,12 +139,20 @@ mod address {
 
     // Note that no packets are transmitted by this method.
     #[instrument(ret, level = "trace")]
-    pub fn discover_local_addr(target_addr: IpAddr, port: u16) -> Result<IpAddr> {
+    pub fn discover_local_addr(
+        target_addr: IpAddr,
+        port: u16,
+        ipv6_scope_id: u32,
+    ) -> Result<IpAddr> {
         let mut socket = match target_addr {
             IpAddr::V4(_) => SocketImpl::new_udp_dgram_socket_ipv4(),
             IpAddr::V6(_) => SocketImpl::new_udp_dgram_socket_ipv6(),
         }?;
-        socket.connect(SocketAddr::new(target_addr, port))?;
+        let target_sock_addr = match target_addr {
+            IpAddr::V4(_) => SocketAddr::new(target_addr, port),
+            IpAddr::V6(addr) => SocketAddr::V6(SocketAddrV6::new(addr, port, 0, ipv6_scope_id)),
+        };
+        socket.connect(target_sock_addr)?;
         Ok(socket.local_addr()?.ok_or(Error::MissingAddr)?.ip())
     }
 }

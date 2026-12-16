@@ -29,5 +29,5 @@ pub trait Platform {
     fn lookup_interface_addr(addr: IpAddr, name: &str) -> Result<IpAddr>;
 
     /// Discover a local `IpAddr` which can route to the target address.
-    fn discover_local_addr(target_addr: IpAddr, port: u16) -> Result<IpAddr>;
+    fn discover_local_addr(target_addr: IpAddr, port: u16, ipv6_scope_id: u32) -> Result<IpAddr>;
 }
