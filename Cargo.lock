@@ -1386,9 +1386,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -3191,7 +3191,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "trippy",
 ]
 
@@ -3303,7 +3303,7 @@ dependencies = [
  "futures-concurrency",
  "hex-literal",
  "indexmap",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "mockall",
  "nix 0.32.0",
  "parking_lot",
@@ -3333,7 +3333,7 @@ dependencies = [
  "crossbeam",
  "dns-lookup",
  "hickory-resolver",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "parking_lot",
  "thiserror 2.0.21",
  "tokio",
@@ -3345,7 +3345,7 @@ version = "0.14.0-dev"
 dependencies = [
  "anyhow",
  "hex-literal",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "thiserror 2.0.21",
 ]
 
@@ -3376,7 +3376,7 @@ dependencies = [
  "encoding_rs_io",
  "etcetera",
  "insta",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "jiff",
  "maxminddb",
  "petgraph",
