@@ -1629,9 +1629,9 @@ dependencies = [
 
 [[package]]
 name = "maxminddb"
-version = "0.33.0"
+version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "317d6b918ba3893345af072f52cb56bcfcb532a9d0ebcf861ab3c25b37a316ac"
+checksum = "4c9e49a0173dbb414d493b4120723a2a833829d7f8bf71fd80b0466fdcd17a16"
 dependencies = [
  "ipnetwork",
  "memchr",
