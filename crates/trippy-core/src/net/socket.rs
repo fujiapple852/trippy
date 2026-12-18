@@ -52,6 +52,7 @@ where
 #[derive(Debug)]
 pub enum SocketError {
     ConnectionRefused,
+    AddressInUse,
     #[allow(dead_code)]
     HostUnreachable,
     Other(#[expect(dead_code)] std::io::Error),

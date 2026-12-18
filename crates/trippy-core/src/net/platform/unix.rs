@@ -480,6 +480,9 @@ mod socket {
                         Some(errno) if Error::from_raw(errno) == Error::ECONNREFUSED => {
                             SocketError::ConnectionRefused
                         }
+                        Some(errno) if Error::from_raw(errno) == Error::EADDRINUSE => {
+                            SocketError::AddressInUse
+                        }
                         _ => SocketError::Other(e),
                     })
                 })
