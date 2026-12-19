@@ -933,13 +933,12 @@ fn validate_multi(
     dns_resolve_all: bool,
 ) -> anyhow::Result<()> {
     match (mode, protocol) {
-        (Mode::Stream | Mode::Pretty | Mode::Markdown | Mode::Csv | Mode::Json, _)
-            if targets.len() > 1 || dns_resolve_all =>
-        {
-            Err(anyhow!(
-                "only a single target may be specified for this mode"
-            ))
-        }
+        (
+            Mode::Stream | Mode::Pretty | Mode::Markdown | Mode::Csv | Mode::Json | Mode::Silent,
+            _,
+        ) if targets.len() > 1 || dns_resolve_all => Err(anyhow!(
+            "only a single target may be specified for this mode"
+        )),
         (_, Protocol::Tcp | Protocol::Udp) if targets.len() > 1 || dns_resolve_all => Err(anyhow!(
             "only a single target may be specified for TCP and UDP tracing"
         )),
@@ -1217,6 +1216,8 @@ mod tests {
 
     #[test_case("trip example.com", Ok(cfg().build()); "single target")]
     #[test_case("trip example.com foo.com bar.com", Ok(cfg_multi().build()); "multiple targets")]
+    #[test_case("trip 127.0.0.1 127.0.0.2 --mode silent", Err(anyhow!("only a single target may be specified for this mode")); "silent mode rejects multiple targets")]
+    #[test_case("trip 127.0.0.1 --mode silent --dns-resolve-all", Err(anyhow!("only a single target may be specified for this mode")); "silent mode rejects resolving all addresses")]
     #[test_case("trip example.com -U 20", Ok(cfg().max_inflight(20).build()); "single target before args")]
     #[test_case("trip -U 20 example.com", Ok(cfg().max_inflight(20).build()); "single target after args")]
     #[test_case("trip example.com foo.com bar.com -U 20", Ok(cfg_multi().max_inflight(20).build()); "multiple targets before args")]
