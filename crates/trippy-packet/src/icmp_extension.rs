@@ -996,6 +996,7 @@ pub mod extension_splitter {
 
         mod ipv4 {
             use super::*;
+            use crate::icmpv4::destination_unreachable::DestinationUnreachablePacket;
             use crate::icmpv4::echo_request::EchoRequestPacket;
             use crate::icmpv4::time_exceeded::TimeExceededPacket;
             use crate::icmpv4::{IcmpCode, IcmpType};
@@ -1168,6 +1169,87 @@ pub mod extension_splitter {
                 assert_eq!(0, mpls_stack_member.get_exp());
                 assert_eq!(1, mpls_stack_member.get_bos());
                 assert_eq!(1, mpls_stack_member.get_ttl());
+            }
+
+            // This is a real example that was observed in the wild.
+            //
+            // The original datagram is padded to 128 octets and the rfc4884
+            // `length` field is incorrectly set to be 128 (octets) rather than
+            // 32 (32-bit words).
+            //
+            // See `https://github.com/fujiapple852/trippy/issues/1561` for further
+            // discussion and analysis of this case.
+            const MALFORMED_LENGTH: [u8; 148] = hex_literal::hex!(
+                "
+               0b 00 b3 f2 00 80 00 00 45 b5 00 54 23 b7 40 00
+               01 01 7b 56 c0 a8 fa 66 98 13 86 c4 08 00 ef 44
+               86 17 82 a3 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+               00 00 00 00 00 00 00 00 20 00 00 00 00 08 01 01
+               14 83 0b 01
+               "
+            );
+
+            #[test]
+            fn test_split_extension_ipv4_time_exceeded_malformed_length() {
+                let buf = MALFORMED_LENGTH;
+                let time_exceeded_packet = TimeExceededPacket::new_view(&buf).unwrap();
+                assert_eq!(128, time_exceeded_packet.get_length());
+                assert_eq!(&buf[8..136], time_exceeded_packet.payload());
+                assert_eq!(Some(&buf[136..]), time_exceeded_packet.extension());
+
+                let extensions =
+                    ExtensionsPacket::new_view(time_exceeded_packet.extension().unwrap()).unwrap();
+                let object_bytes = extensions.objects().next().unwrap();
+                let extension_object = ExtensionObjectPacket::new_view(object_bytes).unwrap();
+                let mpls_stack =
+                    MplsLabelStackPacket::new_view(extension_object.payload()).unwrap();
+                let mpls_stack_member_bytes = mpls_stack.members().next().unwrap();
+                let mpls_stack_member =
+                    MplsLabelStackMemberPacket::new_view(mpls_stack_member_bytes).unwrap();
+                assert_eq!(84016, mpls_stack_member.get_label());
+                assert_eq!(5, mpls_stack_member.get_exp());
+                assert_eq!(1, mpls_stack_member.get_bos());
+                assert_eq!(1, mpls_stack_member.get_ttl());
+            }
+
+            #[test]
+            fn test_split_extension_ipv4_destination_unreachable_malformed_length() {
+                let mut buf = MALFORMED_LENGTH;
+                buf[0] = IcmpType::DestinationUnreachable.id();
+                let packet = DestinationUnreachablePacket::new_view(&buf).unwrap();
+                assert_eq!(&buf[8..136], packet.payload());
+                assert_eq!(Some(&buf[136..]), packet.extension());
+            }
+
+            // The malformed `length` is not corrected if the original datagram is
+            // not followed by a complete ICMP extension header.
+            #[test]
+            fn test_split_extension_ipv4_malformed_length_no_extension() {
+                let mut buf = MALFORMED_LENGTH;
+                let packet = TimeExceededPacket::new_view(&buf[..139]).unwrap();
+                assert_eq!(&buf[8..139], packet.payload());
+                assert_eq!(None, packet.extension());
+
+                buf[136] = 0x00;
+                let packet = TimeExceededPacket::new_view(&buf).unwrap();
+                assert_eq!(&buf[8..], packet.payload());
+                assert_eq!(None, packet.extension());
+            }
+
+            // A `length` of 128 is compliant if the original datagram is 512 octets,
+            // even if octet 128 looks like the start of an ICMP extension header.
+            #[test]
+            fn test_split_extension_ipv4_compliant_length_128() {
+                let mut buf = [0_u8; 8 + 512];
+                buf[..148].copy_from_slice(&MALFORMED_LENGTH);
+                let packet = TimeExceededPacket::new_view(&buf).unwrap();
+                assert_eq!(&buf[8..], packet.payload());
+                assert_eq!(None, packet.extension());
             }
         }
 
