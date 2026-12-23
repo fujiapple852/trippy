@@ -1,5 +1,6 @@
 use crate::buffer::Buffer;
 use crate::error::{Error, Result};
+use crate::icmp_extension::extension_header::ExtensionHeaderPacket;
 use std::fmt::{Debug, Formatter};
 
 /// The type of ICMP packet.
@@ -739,12 +740,37 @@ pub mod echo_reply {
     }
 }
 
+/// The length, in octets, of the original datagram in an `ICMPv4` payload.
+///
+/// From rfc4884: "For `ICMPv4` messages, the length attribute represents 32-bit words".
+///
+/// Some devices pad the original datagram to 128 octets and incorrectly set the
+/// `length` field to 128 rather than 32. This is only assumed to be the case if
+/// the payload is too short for a compliant `length` of 128 (512 octets) and an
+/// ICMP extension header follows the first 128 octets.
+fn original_datagram_length(length: u8, icmp_payload: &[u8]) -> usize {
+    const MALFORMED_LENGTH: u8 = 128;
+    const EXTENSION_VERSION: u8 = 2;
+    let octets = usize::from(length) * 4;
+    if length == MALFORMED_LENGTH
+        && octets > icmp_payload.len()
+        && icmp_payload
+            .get(usize::from(MALFORMED_LENGTH)..)
+            .and_then(|ext| ExtensionHeaderPacket::new_view(ext).ok())
+            .is_some_and(|header| header.get_version() == EXTENSION_VERSION)
+    {
+        usize::from(MALFORMED_LENGTH)
+    } else {
+        octets
+    }
+}
+
 pub mod time_exceeded {
     use crate::buffer::Buffer;
     use crate::error::{Error, Result};
     use crate::fmt_payload;
     use crate::icmp_extension::extension_splitter::split;
-    use crate::icmpv4::{IcmpCode, IcmpType};
+    use crate::icmpv4::{IcmpCode, IcmpType, original_datagram_length};
     use std::fmt::{Debug, Formatter};
 
     const TYPE_OFFSET: usize = 0;
@@ -860,11 +886,8 @@ pub mod time_exceeded {
         }
 
         fn split_payload_extension(&self) -> (&[u8], Option<&[u8]>) {
-            // From rfc4884:
-            //
-            // "For ICMPv4 messages, the length attribute represents 32-bit words
-            let length = usize::from(self.get_length()) * 4;
             let icmp_payload = &self.buf.as_slice()[Self::minimum_packet_size()..];
+            let length = original_datagram_length(self.get_length(), icmp_payload);
             split(length, icmp_payload)
         }
     }
@@ -1004,7 +1027,7 @@ pub mod destination_unreachable {
     use crate::error::{Error, Result};
     use crate::fmt_payload;
     use crate::icmp_extension::extension_splitter::split;
-    use crate::icmpv4::{IcmpCode, IcmpType};
+    use crate::icmpv4::{IcmpCode, IcmpType, original_datagram_length};
     use std::fmt::{Debug, Formatter};
 
     const TYPE_OFFSET: usize = 0;
@@ -1130,8 +1153,8 @@ pub mod destination_unreachable {
         }
 
         fn split_payload_extension(&self) -> (&[u8], Option<&[u8]>) {
-            let length = usize::from(self.get_length()) * 4;
             let icmp_payload = &self.buf.as_slice()[Self::minimum_packet_size()..];
+            let length = original_datagram_length(self.get_length(), icmp_payload);
             split(length, icmp_payload)
         }
     }
