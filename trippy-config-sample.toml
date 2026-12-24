@@ -303,6 +303,13 @@ tui-icmp-extension-mode = "off"
 #   IPinfo "IP to Geolocation Extended Database" (legacy)
 #   IPinfo "Lite", "Core", and "Plus"
 #   IPinfo "IP to Geolocation Database"
+#   IP2Location LITE "DB11" (City) and "DB1" (Country)
+#
+# The IP2Location LITE MMDB files use the GeoLite2 City (DB11) and GeoLite2 Country
+# (DB1) layouts and can be downloaded from https://download.ip2location.com/lite/
+# IP2Location LITE data is licensed under CC BY-SA 4.0 and requires attribution,
+# for example: "This site or product includes IP2Location LITE data available
+# from https://www.ip2location.com."
 # geoip-mmdb-file = "/path/to/geoip_file.mmdb"
 
 # How to render GeoIp information.
