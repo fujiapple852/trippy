@@ -127,6 +127,9 @@ Lookup and display `short` (or `long` or `location` or `off`) GeoIp information 
 trip example.com --geoip-mmdb-file GeoLite2-City.mmdb --tui-geoip-mode short
 ```
 
+The [IP2Location LITE](https://lite.ip2location.com) DB11 (City) and DB1 (Country) `mmdb` files can be used
+in the same way. They can be downloaded from <https://download.ip2location.com/lite/>.
+
 Parse `icmp` extensions:
 
 ```shell

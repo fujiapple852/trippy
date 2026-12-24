@@ -46,8 +46,8 @@ sidebar:
   - Lazy reverse DNS queries
   - Lookup [autonomous system][autonomous_system] number (ASN) and name
 - GeoIp:
-  - Lookup and display GeoIp information from local [MaxMind](https://www.maxmind.com)
-    and [IPinfo](https://ipinfo.io) `mmdb` files
+  - Lookup and display GeoIp information from local [MaxMind](https://www.maxmind.com),
+    [IPinfo](https://ipinfo.io) and [IP2Location LITE](https://lite.ip2location.com) `mmdb` files
 - Generate tracing reports:
   - `json`, `csv` & tabular (pretty-printed and markdown)
   - Tracing `flows` report
