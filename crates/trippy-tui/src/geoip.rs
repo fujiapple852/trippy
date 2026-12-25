@@ -185,10 +185,10 @@ mod ipinfo {
         Current,
     }
 
-    impl TryFrom<&str> for DatabaseFormat {
-        type Error = ();
+    impl std::str::FromStr for DatabaseFormat {
+        type Err = ();
 
-        fn try_from(database_type: &str) -> Result<Self, Self::Error> {
+        fn from_str(database_type: &str) -> Result<Self, Self::Err> {
             let Some(database_type) = database_type.strip_prefix("ipinfo ") else {
                 return Err(());
             };
@@ -200,6 +200,14 @@ mod ipinfo {
                 "generic_country_free_country_asn" | "extended_location_v2" => Ok(Self::Legacy),
                 _ => Ok(Self::Current),
             }
+        }
+    }
+
+    impl TryFrom<&str> for DatabaseFormat {
+        type Error = ();
+
+        fn try_from(value: &str) -> Result<Self, Self::Error> {
+            value.parse()
         }
     }
 

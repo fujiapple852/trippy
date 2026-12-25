@@ -372,10 +372,10 @@ impl TryFrom<String> for TuiKeyBinding {
     }
 }
 
-impl TryFrom<&str> for TuiKeyBinding {
-    type Error = anyhow::Error;
+impl FromStr for TuiKeyBinding {
+    type Err = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         const ALL_MODIFIERS: [(&str, KeyModifiers); 6] = [
             ("shift", KeyModifiers::SHIFT),
             ("ctrl", KeyModifiers::CONTROL),
@@ -447,69 +447,11 @@ impl TryFrom<&str> for TuiKeyBinding {
     }
 }
 
-#[cfg(test)]
-mod binding_tests {
-    use super::*;
-    use test_case::test_case;
+impl TryFrom<&str> for TuiKeyBinding {
+    type Error = anyhow::Error;
 
-    #[test_case("c", KeyCode::Char('c'), KeyModifiers::NONE; "char without any modifier")]
-    #[test_case("1", KeyCode::Char('1'), KeyModifiers::NONE; "number without any modifier")]
-    #[test_case(",", KeyCode::Char(','), KeyModifiers::NONE; "punctuation without any modifier")]
-    #[test_case("backspace", KeyCode::Backspace, KeyModifiers::NONE; "backspace without any modifier")]
-    #[test_case("enter", KeyCode::Enter, KeyModifiers::NONE; "enter without any modifier")]
-    #[test_case("left", KeyCode::Left, KeyModifiers::NONE; "left without any modifier")]
-    #[test_case("right", KeyCode::Right, KeyModifiers::NONE; "right without any modifier")]
-    #[test_case("up", KeyCode::Up, KeyModifiers::NONE; "up without any modifier")]
-    #[test_case("down", KeyCode::Down, KeyModifiers::NONE; "down without any modifier")]
-    #[test_case("home", KeyCode::Home, KeyModifiers::NONE; "home without any modifier")]
-    #[test_case("end", KeyCode::End, KeyModifiers::NONE; "end without any modifier")]
-    #[test_case("pageup", KeyCode::PageUp, KeyModifiers::NONE; "pageup without any modifier")]
-    #[test_case("pagedown", KeyCode::PageDown, KeyModifiers::NONE; "pagedown without any modifier")]
-    #[test_case("tab", KeyCode::Tab, KeyModifiers::NONE; "tab without any modifier")]
-    #[test_case("backtab", KeyCode::BackTab, KeyModifiers::NONE; "backtab without any modifier")]
-    #[test_case("delete", KeyCode::Delete, KeyModifiers::NONE; "delete without any modifier")]
-    #[test_case("insert", KeyCode::Insert, KeyModifiers::NONE; "insert without any modifier")]
-    #[test_case("null", KeyCode::Null, KeyModifiers::NONE; "null without any modifier")]
-    #[test_case("esc", KeyCode::Esc, KeyModifiers::NONE; "escape without any modifier")]
-    #[test_case("shift+c", KeyCode::Char('c'), KeyModifiers::SHIFT; "with shift modifier")]
-    #[test_case("ctrl+i", KeyCode::Char('i'), KeyModifiers::CONTROL; "i with ctrl modifier")]
-    #[test_case("shift+I", KeyCode::Char('i'), KeyModifiers::SHIFT; "I with shift modifier")]
-    #[test_case("alt+c", KeyCode::Char('c'), KeyModifiers::ALT; "with alt modifier")]
-    #[test_case("super+c", KeyCode::Char('c'), KeyModifiers::SUPER; "with super modifier")]
-    #[test_case("hyper+c", KeyCode::Char('c'), KeyModifiers::HYPER; "with hyper modifier")]
-    #[test_case("meta+c", KeyCode::Char('c'), KeyModifiers::META; "with meta modifier")]
-    #[test_case("alt+shift+k", KeyCode::Char('k'), KeyModifiers::ALT | KeyModifiers::SHIFT; "with alt shift modifier")]
-    #[test_case("ctrl+up", KeyCode::Up, KeyModifiers::CONTROL; "up with ctrl modifier")]
-    #[test_case("shift+ctrl+alt+super+hyper+meta+k", KeyCode::Char('k'), KeyModifiers::all(); "with all modifiers")]
-    fn test_key_binding(input: &str, code: KeyCode, modifiers: KeyModifiers) -> anyhow::Result<()> {
-        let binding = TuiKeyBinding::try_from(input)?;
-        assert_eq!(binding.code, code);
-        assert_eq!(binding.modifier, modifiers);
-        Ok(())
-    }
-
-    #[test]
-    fn test_unknown_modifier() {
-        let binding = TuiKeyBinding::try_from("foo+c");
-        assert!(binding.is_err());
-        assert_eq!(&binding.unwrap_err().to_string(), "unknown modifier 'foo'");
-    }
-
-    #[test]
-    fn test_unknown_second_modifier() {
-        let binding = TuiKeyBinding::try_from("alt+foo+c");
-        assert!(binding.is_err());
-        assert_eq!(&binding.unwrap_err().to_string(), "unknown modifier 'foo'");
-    }
-
-    #[test]
-    fn test_unknown_key() {
-        let binding = TuiKeyBinding::try_from("foo");
-        assert!(binding.is_err());
-        assert_eq!(
-            &binding.unwrap_err().to_string(),
-            "unknown key binding 'foo'"
-        );
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
@@ -642,4 +584,70 @@ pub enum TuiCommandItem {
     Quit,
     /// Quit the application and preserve the screen.
     QuitPreserveScreen,
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    use test_case::test_case;
+
+    #[test_case("c", KeyCode::Char('c'), KeyModifiers::NONE; "char without any modifier")]
+    #[test_case("1", KeyCode::Char('1'), KeyModifiers::NONE; "number without any modifier")]
+    #[test_case(",", KeyCode::Char(','), KeyModifiers::NONE; "punctuation without any modifier")]
+    #[test_case("backspace", KeyCode::Backspace, KeyModifiers::NONE; "backspace without any modifier")]
+    #[test_case("enter", KeyCode::Enter, KeyModifiers::NONE; "enter without any modifier")]
+    #[test_case("left", KeyCode::Left, KeyModifiers::NONE; "left without any modifier")]
+    #[test_case("right", KeyCode::Right, KeyModifiers::NONE; "right without any modifier")]
+    #[test_case("up", KeyCode::Up, KeyModifiers::NONE; "up without any modifier")]
+    #[test_case("down", KeyCode::Down, KeyModifiers::NONE; "down without any modifier")]
+    #[test_case("home", KeyCode::Home, KeyModifiers::NONE; "home without any modifier")]
+    #[test_case("end", KeyCode::End, KeyModifiers::NONE; "end without any modifier")]
+    #[test_case("pageup", KeyCode::PageUp, KeyModifiers::NONE; "pageup without any modifier")]
+    #[test_case("pagedown", KeyCode::PageDown, KeyModifiers::NONE; "pagedown without any modifier")]
+    #[test_case("tab", KeyCode::Tab, KeyModifiers::NONE; "tab without any modifier")]
+    #[test_case("backtab", KeyCode::BackTab, KeyModifiers::NONE; "backtab without any modifier")]
+    #[test_case("delete", KeyCode::Delete, KeyModifiers::NONE; "delete without any modifier")]
+    #[test_case("insert", KeyCode::Insert, KeyModifiers::NONE; "insert without any modifier")]
+    #[test_case("null", KeyCode::Null, KeyModifiers::NONE; "null without any modifier")]
+    #[test_case("esc", KeyCode::Esc, KeyModifiers::NONE; "escape without any modifier")]
+    #[test_case("shift+c", KeyCode::Char('c'), KeyModifiers::SHIFT; "with shift modifier")]
+    #[test_case("ctrl+i", KeyCode::Char('i'), KeyModifiers::CONTROL; "i with ctrl modifier")]
+    #[test_case("shift+I", KeyCode::Char('i'), KeyModifiers::SHIFT; "I with shift modifier")]
+    #[test_case("alt+c", KeyCode::Char('c'), KeyModifiers::ALT; "with alt modifier")]
+    #[test_case("super+c", KeyCode::Char('c'), KeyModifiers::SUPER; "with super modifier")]
+    #[test_case("hyper+c", KeyCode::Char('c'), KeyModifiers::HYPER; "with hyper modifier")]
+    #[test_case("meta+c", KeyCode::Char('c'), KeyModifiers::META; "with meta modifier")]
+    #[test_case("alt+shift+k", KeyCode::Char('k'), KeyModifiers::ALT | KeyModifiers::SHIFT; "with alt shift modifier")]
+    #[test_case("ctrl+up", KeyCode::Up, KeyModifiers::CONTROL; "up with ctrl modifier")]
+    #[test_case("shift+ctrl+alt+super+hyper+meta+k", KeyCode::Char('k'), KeyModifiers::all(); "with all modifiers")]
+    fn test_key_binding(input: &str, code: KeyCode, modifiers: KeyModifiers) -> anyhow::Result<()> {
+        let binding = TuiKeyBinding::try_from(input)?;
+        assert_eq!(binding.code, code);
+        assert_eq!(binding.modifier, modifiers);
+        Ok(())
+    }
+
+    #[test]
+    fn test_unknown_modifier() {
+        let binding = TuiKeyBinding::try_from("foo+c");
+        assert!(binding.is_err());
+        assert_eq!(&binding.unwrap_err().to_string(), "unknown modifier 'foo'");
+    }
+
+    #[test]
+    fn test_unknown_second_modifier() {
+        let binding = TuiKeyBinding::try_from("alt+foo+c");
+        assert!(binding.is_err());
+        assert_eq!(&binding.unwrap_err().to_string(), "unknown modifier 'foo'");
+    }
+
+    #[test]
+    fn test_unknown_key() {
+        let binding = TuiKeyBinding::try_from("foo");
+        assert!(binding.is_err());
+        assert_eq!(
+            &binding.unwrap_err().to_string(),
+            "unknown key binding 'foo'"
+        );
+    }
 }

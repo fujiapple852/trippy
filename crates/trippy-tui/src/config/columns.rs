@@ -7,16 +7,24 @@ use std::fmt::{Display, Formatter};
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TuiColumns(pub Vec<TuiColumn>);
 
-impl TryFrom<&str> for TuiColumns {
-    type Error = anyhow::Error;
+impl std::str::FromStr for TuiColumns {
+    type Err = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(
             value
                 .chars()
                 .map(TuiColumn::try_from)
-                .collect::<Result<Vec<_>, Self::Error>>()?,
+                .collect::<Result<Vec<_>, Self::Err>>()?,
         ))
+    }
+}
+
+impl TryFrom<&str> for TuiColumns {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
