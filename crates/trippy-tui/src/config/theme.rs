@@ -540,11 +540,11 @@ impl TryFrom<String> for TuiColor {
     }
 }
 
-impl TryFrom<&str> for TuiColor {
-    type Error = anyhow::Error;
+impl std::str::FromStr for TuiColor {
+    type Err = anyhow::Error;
 
     #[expect(clippy::too_many_lines)]
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let normalized = value.to_ascii_lowercase().replace('-', "");
         let rgb_hex = normalized.strip_prefix('#').unwrap_or(&normalized);
         match normalized.as_ref() {
@@ -699,5 +699,13 @@ impl TryFrom<&str> for TuiColor {
             }
             _ => Err(anyhow!("unknown color: {value}")),
         }
+    }
+}
+
+impl TryFrom<&str> for TuiColor {
+    type Error = anyhow::Error;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
