@@ -347,11 +347,21 @@ impl Ipv6 {
                 )))
             }
             (Protocol::Udp, IpProtocol::Udp) => {
-                let (src_port, dest_port, actual_checksum, udp_payload_len) =
-                    extract_udp_packet(ipv6)?;
+                let Some(ExtractedUdpPacket {
+                    src_port,
+                    dest_port,
+                    checksum: actual_checksum,
+                    payload_len: udp_payload_len,
+                }) = extract_udp_packet(ipv6)?
+                else {
+                    return Ok(None);
+                };
                 let has_magic = udp_payload_has_magic_prefix(ipv6)?;
                 let payload_len = if has_magic {
-                    udp_payload_len - MAGIC.len() as u16
+                    let Some(len) = udp_payload_len.checked_sub(MAGIC.len() as u16) else {
+                        return Ok(None);
+                    };
+                    len
                 } else {
                     udp_payload_len
                 };
@@ -447,14 +457,27 @@ fn extract_echo_request(ipv6: &Ipv6Packet<'_>) -> Result<(u16, u16)> {
     ))
 }
 
-fn extract_udp_packet(ipv6: &Ipv6Packet<'_>) -> Result<(u16, u16, u16, u16)> {
+struct ExtractedUdpPacket {
+    src_port: u16,
+    dest_port: u16,
+    checksum: u16,
+    payload_len: u16,
+}
+
+fn extract_udp_packet(ipv6: &Ipv6Packet<'_>) -> Result<Option<ExtractedUdpPacket>> {
     let udp_packet = UdpPacket::new_view(ipv6.payload())?;
-    Ok((
-        udp_packet.get_source(),
-        udp_packet.get_destination(),
-        udp_packet.get_checksum(),
-        udp_packet.get_length() - UdpPacket::minimum_packet_size() as u16,
-    ))
+    let Some(payload_len) = udp_packet
+        .get_length()
+        .checked_sub(UdpPacket::minimum_packet_size() as u16)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ExtractedUdpPacket {
+        src_port: udp_packet.get_source(),
+        dest_port: udp_packet.get_destination(),
+        checksum: udp_packet.get_checksum(),
+        payload_len,
+    }))
 }
 
 /// From [rfc4443] (section 2.4, point c):
@@ -1859,6 +1882,83 @@ mod tests {
         let ipv6 = Ipv6 {
             protocol: Protocol::Udp,
             icmp_extension_mode: IcmpExtensionParseMode::Enabled,
+            ..Default::default()
+        };
+        let resp = ipv6.recv_icmp_probe(&mut mocket)?;
+        assert!(resp.is_none());
+        Ok(())
+    }
+
+    // This ICMPv6 `TimeExceeded` packet has a quoted UDP header whose length
+    // field is 0 (less than the 8-byte minimum UDP header size) and must be
+    // discarded without panicking.
+    #[test]
+    fn test_recv_icmp_probe_time_exceeded_udp_zero_length_ignored() -> anyhow::Result<()> {
+        let recv_from_addr = IpAddr::V6(Ipv6Addr::from_str("2a03:b0c0:fffe::352")?);
+        let expected_recv_from_buf = hex_literal::hex!(
+            "
+            03 00 3e 0c 00 00 00 00 60 00 02 00 02 04 11 01
+            fd 7a 11 5c a1 e0 ab 12 48 43 cd 96 62 63 08 2a
+            26 06 47 00 00 10 00 00 00 00 00 00 ac 42 93 f3
+            82 c0 82 9a 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+            00 00 00 00 00 00 00 00 20 00 c8 90 00 08 01 01
+            05 65 11 01
+            "
+        );
+        let expected_recv_from_addr = SocketAddr::new(recv_from_addr, 0);
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_recv_from()
+            .times(1)
+            .returning(mocket_recv_from!(
+                expected_recv_from_buf,
+                expected_recv_from_addr
+            ));
+
+        let ipv6 = Ipv6 {
+            protocol: Protocol::Udp,
+            icmp_extension_mode: IcmpExtensionParseMode::Enabled,
+            ..Default::default()
+        };
+        let resp = ipv6.recv_icmp_probe(&mut mocket)?;
+        assert!(resp.is_none());
+        Ok(())
+    }
+
+    // This ICMPv6 `TimeExceeded` packet has a quoted UDP payload starting with
+    // the Dublin magic prefix "trippy" (6 bytes), but the UDP length header
+    // claims only 10 bytes (2 payload bytes), which is shorter than the magic
+    // prefix and must be discarded without panicking.
+    #[test]
+    fn test_recv_icmp_probe_time_exceeded_udp_dublin_magic_length_too_short_ignored()
+    -> anyhow::Result<()> {
+        let recv_from_addr = IpAddr::V6(Ipv6Addr::from_str("2604:a880:ffff:6:1::41c")?);
+        let expected_recv_from_buf = hex_literal::hex!(
+            "
+            03 00 23 6f 00 00 00 00 60 0e 0e 00 00 13 11 01
+            fd 7a 11 5c a1 e0 ab 12 48 43 cd 96 62 63 08 2a
+            2a 00 14 50 40 09 08 20 00 00 00 00 00 00 20 0e
+            80 e8 13 88 00 0a 9a 42 74 72 69 70 70 79 00 00
+            00 00 00
+            "
+        );
+        let expected_recv_from_addr = SocketAddr::new(recv_from_addr, 0);
+        let mut mocket = MockSocket::new();
+        mocket
+            .expect_recv_from()
+            .times(1)
+            .returning(mocket_recv_from!(
+                expected_recv_from_buf,
+                expected_recv_from_addr
+            ));
+
+        let ipv6 = Ipv6 {
+            protocol: Protocol::Udp,
+            icmp_extension_mode: IcmpExtensionParseMode::Disabled,
             ..Default::default()
         };
         let resp = ipv6.recv_icmp_probe(&mut mocket)?;
