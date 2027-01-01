@@ -299,7 +299,7 @@ fn parse_tui_theme_color_value(value: &str) -> anyhow::Result<(TuiThemeItem, Tui
         .find('=')
         .ok_or_else(|| anyhow!("invalid theme value: expected format `item=value`"))?;
     let item = TuiThemeItem::try_from(&value[..pos])?;
-    let color = TuiColor::try_from(&value[pos + 1..])?;
+    let color = TuiColor::from_str(&value[pos + 1..])?;
     Ok((item, color))
 }
 
@@ -308,7 +308,7 @@ fn parse_tui_binding_value(value: &str) -> anyhow::Result<(TuiCommandItem, TuiKe
         .find('=')
         .ok_or_else(|| anyhow!("invalid binding value: expected format `item=value`"))?;
     let item = TuiCommandItem::try_from(&value[..pos])?;
-    let binding = TuiKeyBinding::try_from(&value[pos + 1..])?;
+    let binding = TuiKeyBinding::from_str(&value[pos + 1..])?;
     if item == TuiCommandItem::DeprecatedTogglePrivacy {
         return Err(anyhow!(
             "toggle-privacy is deprecated, use expand-privacy and contract-privacy instead"

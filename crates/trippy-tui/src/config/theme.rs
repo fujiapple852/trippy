@@ -2,6 +2,7 @@ use crate::config::file::ConfigThemeColors;
 use anyhow::anyhow;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::str::FromStr;
 use strum::{EnumString, VariantNames};
 
 /// Tui color theme.
@@ -536,15 +537,15 @@ impl TryFrom<String> for TuiColor {
     type Error = anyhow::Error;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_from(value.as_ref())
+        value.parse()
     }
 }
 
-impl TryFrom<&str> for TuiColor {
-    type Error = anyhow::Error;
+impl FromStr for TuiColor {
+    type Err = anyhow::Error;
 
     #[expect(clippy::too_many_lines)]
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let normalized = value.to_ascii_lowercase().replace('-', "");
         let rgb_hex = normalized.strip_prefix('#').unwrap_or(&normalized);
         match normalized.as_ref() {

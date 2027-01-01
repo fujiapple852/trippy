@@ -2,27 +2,28 @@ use anyhow::anyhow;
 use itertools::Itertools;
 use std::collections::HashSet;
 use std::fmt::{Display, Formatter};
+use std::str::FromStr;
 
 /// The columns to display in the hops table of the TUI.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TuiColumns(pub Vec<TuiColumn>);
 
-impl TryFrom<&str> for TuiColumns {
-    type Error = anyhow::Error;
+impl FromStr for TuiColumns {
+    type Err = anyhow::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(
             value
                 .chars()
                 .map(TuiColumn::try_from)
-                .collect::<Result<Vec<_>, Self::Error>>()?,
+                .collect::<Result<Vec<_>, Self::Err>>()?,
         ))
     }
 }
 
 impl Default for TuiColumns {
     fn default() -> Self {
-        Self::try_from(super::constants::DEFAULT_CUSTOM_COLUMNS).expect("custom columns")
+        Self::from_str(super::constants::DEFAULT_CUSTOM_COLUMNS).expect("custom columns")
     }
 }
 
@@ -228,9 +229,9 @@ mod tests {
     }
 
     #[test]
-    fn test_try_from_str_for_tui_columns() {
+    fn test_from_str_for_tui_columns() {
         let valid_input = "hol";
-        let tui_columns = TuiColumns::try_from(valid_input).unwrap();
+        let tui_columns = TuiColumns::from_str(valid_input).unwrap();
         assert_eq!(
             tui_columns,
             TuiColumns(vec![TuiColumn::Ttl, TuiColumn::Host, TuiColumn::LossPct])
@@ -238,7 +239,7 @@ mod tests {
 
         // Test for invalid characters in the input
         let invalid_input = "xyz";
-        assert!(TuiColumns::try_from(invalid_input).is_err());
+        assert!(TuiColumns::from_str(invalid_input).is_err());
     }
 
     #[test]

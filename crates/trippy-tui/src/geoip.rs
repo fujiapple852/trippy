@@ -65,6 +65,7 @@ impl GeoIpCity {
 mod ipinfo {
     use serde::{Deserialize, Serialize};
     use serde_with::serde_as;
+    use std::str::FromStr;
 
     /// The legacy `IPinfo` mmdb database format.
     ///
@@ -185,10 +186,10 @@ mod ipinfo {
         Current,
     }
 
-    impl TryFrom<&str> for DatabaseFormat {
-        type Error = ();
+    impl FromStr for DatabaseFormat {
+        type Err = ();
 
-        fn try_from(database_type: &str) -> Result<Self, Self::Error> {
+        fn from_str(database_type: &str) -> Result<Self, Self::Err> {
             let Some(database_type) = database_type.strip_prefix("ipinfo ") else {
                 return Err(());
             };
@@ -450,7 +451,7 @@ mod ipinfo {
         #[test_case("ipinfo standard_location_new_sample.mmdb", Some(DatabaseFormat::Current); "location sample")]
         #[test_case("GeoLite2-City", None; "non ipinfo")]
         fn test_ipinfo_database_format(database_type: &str, expected: Option<DatabaseFormat>) {
-            assert_eq!(expected, DatabaseFormat::try_from(database_type).ok());
+            assert_eq!(expected, DatabaseFormat::from_str(database_type).ok());
         }
 
         #[test]
@@ -661,7 +662,7 @@ impl GeoIpLookup {
             }
             let lookup_result = reader.lookup(addr)?;
             let city_data =
-                match ipinfo::DatabaseFormat::try_from(reader.metadata().database_type.as_ref())
+                match ipinfo::DatabaseFormat::from_str(reader.metadata().database_type.as_ref())
                     .ok()
                 {
                     Some(ipinfo::DatabaseFormat::Legacy) => lookup_result

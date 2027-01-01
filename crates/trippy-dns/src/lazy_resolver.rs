@@ -290,18 +290,17 @@ mod inner {
             // If the entry exists but is stale then enqueue it again.  The existing entry will
             // be returned until it is refreshed but with an updated timestamp to prevent it from
             // being enqueued multiple times.
-            #[expect(clippy::collapsible_match)]
             match &dns_entry.entry {
-                DnsEntry::Resolved(_) | DnsEntry::NotFound(_) | DnsEntry::Failed(_) => {
-                    if now.duration_since(dns_entry.timestamp).unwrap_or_default() > self.config.ttl
-                    {
-                        self.addr_cache
-                            .write()
-                            .get_mut(&addr)
-                            .expect("addr must be in cache")
-                            .set_timestamp(now);
-                        enqueue = true;
-                    }
+                DnsEntry::Resolved(_) | DnsEntry::NotFound(_) | DnsEntry::Failed(_)
+                    if now.duration_since(dns_entry.timestamp).unwrap_or_default()
+                        > self.config.ttl =>
+                {
+                    self.addr_cache
+                        .write()
+                        .get_mut(&addr)
+                        .expect("addr must be in cache")
+                        .set_timestamp(now);
+                    enqueue = true;
                 }
                 _ => {}
             }
