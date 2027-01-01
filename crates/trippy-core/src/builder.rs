@@ -40,6 +40,7 @@ pub struct Builder {
     interface: Option<String>,
     source_addr: Option<IpAddr>,
     target_addr: IpAddr,
+    target_ipv6_scope_id: u32,
     privilege_mode: PrivilegeMode,
     protocol: Protocol,
     packet_size: PacketSize,
@@ -70,6 +71,7 @@ impl Default for Builder {
             interface: None,
             source_addr: None,
             target_addr: ChannelConfig::default().target_addr,
+            target_ipv6_scope_id: 0,
             privilege_mode: ChannelConfig::default().privilege_mode,
             protocol: ChannelConfig::default().protocol,
             packet_size: ChannelConfig::default().packet_size,
@@ -117,6 +119,17 @@ impl Builder {
         Self {
             target_addr,
             ..Default::default()
+        }
+    }
+
+    /// Set the IPv6 scope identifier for the target address.
+    ///
+    /// This is required when tracing an IPv6 link-local target.
+    #[must_use]
+    pub fn target_ipv6_scope_id(self, target_ipv6_scope_id: u32) -> Self {
+        Self {
+            target_ipv6_scope_id,
+            ..self
         }
     }
 
@@ -736,6 +749,7 @@ impl Builder {
             self.interface,
             self.source_addr,
             self.target_addr,
+            self.target_ipv6_scope_id,
             self.privilege_mode,
             self.protocol,
             self.packet_size,
@@ -895,6 +909,17 @@ mod tests {
         assert_eq!(PortDirection::FixedSrc(Port(8080)), tracer.port_direction());
         assert_eq!(Duration::from_millis(500), tracer.min_round_duration());
         assert_eq!(Duration::from_millis(1500), tracer.max_round_duration());
+    }
+
+    #[test]
+    fn test_builder_target_ipv6_scope_id() {
+        let target = IpAddr::from([0xfe80, 0, 0, 0, 0, 0, 0, 1]);
+        let tracer = Builder::new(target)
+            .target_ipv6_scope_id(2)
+            .build()
+            .unwrap();
+        assert_eq!(target, tracer.target_addr());
+        assert_eq!(2, tracer.target_ipv6_scope_id());
     }
 
     #[test]

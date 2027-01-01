@@ -58,17 +58,21 @@ fn main() -> anyhow::Result<()> {
     let addrs: Vec<_> = resolver
         .lookup(&hostname)
         .map_err(|_| anyhow!(format!("traceroute: unknown host {hostname}")))?
-        .into_iter()
+        .iter_resolved()
         .collect();
     let addr = match addrs.as_slice() {
         [] => return Err(anyhow!("traceroute: unknown host {hostname}")),
         [addr] => *addr,
         [addr, ..] => {
-            println!("traceroute: Warning: {hostname} has multiple addresses; using {addr}");
+            println!(
+                "traceroute: Warning: {hostname} has multiple addresses; using {}",
+                addr.addr()
+            );
             *addr
         }
     };
-    let tracer = Builder::new(addr)
+    let tracer = Builder::new(addr.addr())
+        .target_ipv6_scope_id(addr.ipv6_scope_id())
         .interface(interface)
         .source_addr(src_addr)
         .protocol(Protocol::Udp)

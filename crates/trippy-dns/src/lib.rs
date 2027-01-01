@@ -78,4 +78,6 @@ mod resolver;
 
 pub use config::{Builder, Config};
 pub use lazy_resolver::{DnsResolver, IpAddrFamily, ResolveMethod};
-pub use resolver::{AsInfo, DnsEntry, Error, Resolved, Resolver, Result, Unresolved};
+pub use resolver::{
+    AsInfo, DnsEntry, Error, Resolved, ResolvedIpAddr, Resolver, Result, Unresolved,
+};

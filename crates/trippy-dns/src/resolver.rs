@@ -1,5 +1,5 @@
 use std::fmt::{Display, Formatter};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use thiserror::Error;
 
 /// A DNS resolver.
@@ -59,13 +59,81 @@ pub enum Error {
     ParseAsnQueryFailed(String),
 }
 
+/// A resolved IPv4 or IPv6 address.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct ResolvedIpAddr {
+    addr: IpAddr,
+    ipv6_scope_id: u32,
+}
+
+impl ResolvedIpAddr {
+    /// Create a resolved address with an IPv6 scope identifier.
+    #[must_use]
+    pub const fn new(addr: IpAddr, ipv6_scope_id: u32) -> Self {
+        Self {
+            addr,
+            ipv6_scope_id,
+        }
+    }
+
+    /// The resolved IP address.
+    #[must_use]
+    pub const fn addr(self) -> IpAddr {
+        self.addr
+    }
+
+    /// The IPv6 scope identifier, or zero if the address is unscoped.
+    #[must_use]
+    pub const fn ipv6_scope_id(self) -> u32 {
+        self.ipv6_scope_id
+    }
+}
+
+impl From<IpAddr> for ResolvedIpAddr {
+    fn from(addr: IpAddr) -> Self {
+        Self::new(addr, 0)
+    }
+}
+
+impl From<SocketAddr> for ResolvedIpAddr {
+    fn from(addr: SocketAddr) -> Self {
+        let scope_id = match addr {
+            SocketAddr::V6(addr) => addr.scope_id(),
+            SocketAddr::V4(_) => 0,
+        };
+        Self::new(addr.ip(), scope_id)
+    }
+}
+
 /// The output of a successful DNS lookup.
 #[derive(Debug, Clone)]
-pub struct ResolvedIpAddrs(pub(super) Vec<IpAddr>);
+pub struct ResolvedIpAddrs {
+    addrs: Vec<IpAddr>,
+    ipv6_scope_ids: Vec<u32>,
+}
 
 impl ResolvedIpAddrs {
+    pub(super) fn from_resolved(addrs: Vec<ResolvedIpAddr>) -> Self {
+        let (addrs, ipv6_scope_ids) = addrs
+            .into_iter()
+            .map(|addr| (addr.addr(), addr.ipv6_scope_id()))
+            .unzip();
+        Self {
+            addrs,
+            ipv6_scope_ids,
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &'_ IpAddr> {
-        self.0.iter()
+        self.addrs.iter()
+    }
+
+    /// Iterate over the resolved addresses with their IPv6 scope identifiers.
+    pub fn iter_resolved(&self) -> impl Iterator<Item = ResolvedIpAddr> + '_ {
+        self.addrs
+            .iter()
+            .zip(self.ipv6_scope_ids.iter())
+            .map(|(addr, scope_id)| ResolvedIpAddr::new(*addr, *scope_id))
     }
 }
 
@@ -74,7 +142,7 @@ impl IntoIterator for ResolvedIpAddrs {
     type IntoIter = std::vec::IntoIter<Self::Item>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
+        self.addrs.into_iter()
     }
 }
 
