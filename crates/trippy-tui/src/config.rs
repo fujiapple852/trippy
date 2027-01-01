@@ -528,7 +528,7 @@ impl TrippyConfig {
             cfg_file_tui.tui_custom_columns,
             String::from(constants::DEFAULT_CUSTOM_COLUMNS),
         );
-        let tui_custom_columns = TuiColumns::try_from(columns.as_str())?;
+        let tui_custom_columns = columns.parse::<TuiColumns>()?;
         let tui_icmp_extension_mode = cfg_layer(
             args.tui_icmp_extension_mode,
             cfg_file_tui.tui_icmp_extension_mode,
