@@ -3,7 +3,7 @@ title: Crates
 description: A reference for the Trippy crates.
 ---
 
-The following table lists the crates that are provided by Trippy. See [crates](crates/README.md) for more information.
+The following table lists the crates that are provided by Trippy. See [crates](https://github.com/fujiapple852/trippy/blob/master/crates/README.md) for more information.
 
 | Crate                                                         | Description                                                                         |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
